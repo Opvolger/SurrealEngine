@@ -417,6 +417,10 @@ CollisionHit UActor::TryMove(vec3 delta, bool dryRun, bool isOwnBaseBlocking)
 	if (dot(delta, delta) < 0.00000001f) // Too small for any movement. Assume it was zero.
 		return {};
 
+	// A move that is not a number must not go into the collision code: a trace with NaN goes through the full level
+	if (!std::isfinite(delta.x + delta.y + delta.z))
+		return {};
+
 	// Analyze what we will hit if we move as requested and stop if it is the level or a blocking actor
 	bool useBlockPlayers = UObject::TryCast<UPlayerPawn>(this) || UObject::TryCast<UProjectile>(this);
 	CollisionHit blockingHit;
