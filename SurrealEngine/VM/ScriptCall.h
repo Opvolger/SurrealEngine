@@ -45,5 +45,8 @@ ExpressionValue CallEvent(UObject* Context, const NameString& name, Array<Expres
 
 UFunction* FindEventFunction(UObject* Context, const NameString& name);
 
+// True when a network client must not run func on context: a copy of a server actor runs only simulated functions.
+bool SkipOnSimulatedProxy(UObject* context, UFunction* func);
+
 NameString ToNameString(EventName name);
 bool NameStringToEventName(const NameString& name, EventName& eventName);

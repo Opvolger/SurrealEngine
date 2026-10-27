@@ -122,7 +122,30 @@ bool UActor::Destroy()
 
 	bDeleteMe() = true;
 
-	//GotoState({}, {}); // What should happen to function calls after Destroy() has been called? Razor2 calls SetRoll afterwards!
+	// Run the current state's EndState so that whatever the state started (a screen tint, a display
+	// change) is undone. The state itself is kept: script such as Razor2 calls a state function after
+	// destroying its actor. The call is composed here instead of using CallEvent, because CallEvent
+	// passes only Destroyed to an actor already marked deleted, so a plain CallEvent would do nothing.
+	if (!GetStateName().IsNone() && IsEventEnabled(EventName::EndState) && Level()->bBegunPlay())
+	{
+		UFunction* endState = FindEventFunction(this, ToNameString(EventName::EndState));
+		if (endState && !SkipOnSimulatedProxy(this, endState)) // a network client runs only simulated functions of a copy
+		{
+			try
+			{
+				Frame::Call(endState, this, ArrayView<ExpressionValue>());
+			}
+			catch (const std::exception& e)
+			{
+				LogMessage("Script error: EndState of " + Name.ToString() + " threw while it was destroyed: " + e.what());
+			}
+			catch (...)
+			{
+				LogMessage("Script error: EndState of " + Name.ToString() + " threw an unknown error while it was destroyed");
+			}
+		}
+	}
+
 	SetBase(nullptr, true);
 
 	engine->audiodev->ActorDestroyed(this);
