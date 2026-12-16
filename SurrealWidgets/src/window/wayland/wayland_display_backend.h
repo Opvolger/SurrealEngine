@@ -146,6 +146,8 @@ public:
 	wayland::xdg_toplevel_icon_manager_v1_t m_XDGToplevelIconManager;
 
 	wayland::cursor_shape_manager_v1_t m_CursorShapeManager;
+
+	uint32_t m_CursorShapeManagerVersion = 0;
 	wayland::cursor_shape_device_v1_t m_CursorShapeDevice;
 
 	wayland::cursor_image_t m_cursorImage;

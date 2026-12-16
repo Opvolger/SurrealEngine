@@ -1,6 +1,7 @@
 #include "wayland_display_backend.h"
 #include "wayland_display_window.h"
 #include <chrono>
+#include <algorithm>
 
 #ifdef USE_DBUS
 #include "window/dbus/dbus_open_file_dialog.h"
@@ -18,15 +19,15 @@ WaylandDisplayBackend::WaylandDisplayBackend()
 
 	s_waylandRegistry.on_global() = [&](uint32_t name, std::string interface, uint32_t version) {
 		if (interface == wayland::compositor_t::interface_name)
-			s_waylandRegistry.bind(name, m_waylandCompositor, 3);
+			s_waylandRegistry.bind(name, m_waylandCompositor, std::min(version, 3u));
 		if (interface == wayland::shm_t::interface_name)
 			s_waylandRegistry.bind(name, m_waylandSHM, version);
 		if (interface == wayland::output_t::interface_name)
 			s_waylandRegistry.bind(name, m_waylandOutput, version);
 		if (interface == wayland::seat_t::interface_name)
-			s_waylandRegistry.bind(name, m_waylandSeat, 8);
+			s_waylandRegistry.bind(name, m_waylandSeat, std::min(version, 8u));
 		if (interface == wayland::data_device_manager_t::interface_name)
-			s_waylandRegistry.bind(name, m_DataDeviceManager, 3);
+			s_waylandRegistry.bind(name, m_DataDeviceManager, std::min(version, 3u));
 		if (interface == wayland::viewporter_t::interface_name)
 			s_waylandRegistry.bind(name, m_Viewporter, version);
 		if (interface == wayland::xdg_wm_base_t::interface_name)
@@ -34,7 +35,7 @@ WaylandDisplayBackend::WaylandDisplayBackend()
 			 * "interface 'xdg_toplevel' has no event 3" error.
 			 * Presumably referring to wm_capabilities event.
 			 */
-			s_waylandRegistry.bind(name, m_XDGWMBase, 4);
+			s_waylandRegistry.bind(name, m_XDGWMBase, std::min(version, 4u));
 		if (interface == wayland::xdg_wm_dialog_v1_t::interface_name)
 			s_waylandRegistry.bind(name, m_XDGWMDialog, version);
 		if (interface == wayland::zxdg_output_manager_v1_t::interface_name)
@@ -54,7 +55,12 @@ WaylandDisplayBackend::WaylandDisplayBackend()
 		if (interface == wayland::xdg_toplevel_icon_manager_v1_t::interface_name)
 			s_waylandRegistry.bind(name, m_XDGToplevelIconManager, 1);
 		if (interface == wayland::cursor_shape_manager_v1_t::interface_name)
-			s_waylandRegistry.bind(name, m_CursorShapeManager, 2);
+		{
+			// Never ask for a newer version than the compositor offers: KWin of Plasma 6.3 has version 1
+			// and disconnects a client that binds version 2.
+			m_CursorShapeManagerVersion = std::min(version, 2u);
+			s_waylandRegistry.bind(name, m_CursorShapeManager, m_CursorShapeManagerVersion);
+		}
 	};
 
 	s_waylandDisplay.roundtrip();
@@ -1323,7 +1329,7 @@ wayland::cursor_shape_device_v1_shape WaylandDisplayBackend::GetWaylandCursorSha
 	case StandardCursor::no:
 		return wayland::cursor_shape_device_v1_shape::not_allowed;
 	case StandardCursor::size_all:
-		return wayland::cursor_shape_device_v1_shape::all_resize;
+		return m_CursorShapeManagerVersion >= 2 ? wayland::cursor_shape_device_v1_shape::all_resize : wayland::cursor_shape_device_v1_shape::move;
 	case StandardCursor::size_nesw:
 		return wayland::cursor_shape_device_v1_shape::nesw_resize;
 	case StandardCursor::size_ns:
