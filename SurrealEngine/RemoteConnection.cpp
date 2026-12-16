@@ -8,6 +8,7 @@
 #include "VM/Bytecode.h"
 #include "Packages/Engine/UViewport.h"
 #include "Packages/Engine/Actors/Info/UZoneInfo.h"
+#include "Packages/Engine/Actors/Info/UPlayerReplicationInfo.h"
 #include "Packages/Engine/Actors/Inventory/UWeapon.h"
 #include <set>
 #include "RemoteConnection.h"
@@ -635,6 +636,8 @@ void RemoteConnection::ResetSession()
 	activeDownloads.clear();
 	packageMapList.clear();
 	activeActorChannels.clear();
+	channelTypes.clear();
+	lastReliableSequence.clear();
 	spawnedActorChannels.clear();
 	nameIndexCache.clear();
 	actorChannelsByActor.clear();
@@ -1050,7 +1053,13 @@ UObject* RemoteConnection::DecodeObjectRef(BitReader& br)
 		if (br.IsError() || chIndex == 0)
 			return nullptr;
 		auto it = activeActorChannels.find((int)chIndex);
-		return it != activeActorChannels.end() ? static_cast<UObject*>(it->second) : nullptr;
+		if (it == activeActorChannels.end())
+		{
+			if (DebugNet())
+				fprintf(stderr, "[Net] RemoteConnection: dynamic ref to channel %u with no actor | trail: %s\n", chIndex, decodeTrail.c_str());
+			return nullptr;
+		}
+		return static_cast<UObject*>(it->second);
 	}
 	else
 	{
@@ -2142,6 +2151,12 @@ void RemoteConnection::Tick(float elapsed)
 			pawn->GetFloat("AirSpeed"), pawn->GetFloat("WaterSpeed"), pawn->GetFloat("AirControl"), pawn->GetFloat("JumpZ"), (int)pawn->GetBool("bIsWalking"), (int)pawn->Physics());
 		fprintf(stderr, "[Net] PAWNHUD HUDType=%s myHUD=%s Player=%s\n", pawn->HUDType() ? pawn->HUDType()->Name.ToString().c_str() : "(none)",
 			pawn->myHUD() ? pawn->myHUD()->Name.ToString().c_str() : "(none)", pawn->Player() ? "set" : "(none)");
+		fprintf(stderr, "[Net] PAWNOWN PRI=%s HUDOwner=%s Weapon=%s ViewRotation=(%d,%d,%d) Rotation=(%d,%d,%d)\n",
+			pawn->PlayerReplicationInfo() ? pawn->PlayerReplicationInfo()->Name.ToString().c_str() : "(none)",
+			pawn->myHUD() && pawn->myHUD()->Owner() ? pawn->myHUD()->Owner()->Name.ToString().c_str() : "(none)",
+			pawn->Weapon() ? pawn->Weapon()->Name.ToString().c_str() : "(none)",
+			(int)pawn->ViewRotation().Pitch, (int)pawn->ViewRotation().Yaw, (int)pawn->ViewRotation().Roll,
+			(int)pawn->Rotation().Pitch, (int)pawn->Rotation().Yaw, (int)pawn->Rotation().Roll);
 		{
 			PointRegion& region = pawn->Region();
 			fprintf(stderr, "[Net] PAWNZONE zone=%s zoneNumber=%d bWaterZone=%d ZoneGravity=(%.0f,%.0f,%.0f) headZone=%s\n",
@@ -2251,8 +2266,48 @@ void RemoteConnection::Tick(float elapsed)
 			// AckPacketId is a per-packet acknowledgement, not a cumulative one.
 			bool acked = false;
 
-			for (const ParsedBunch& bunch : packet.bunches)
+			for (ParsedBunch bunch : packet.bunches)
 			{
+				// Only reliable or opening bunches carry their ChType on the wire (UE1 FInBunch); every other
+				// bunch belongs to the channel as it was opened. Without this, all unreliable actor updates
+				// (positions, a reference resent once its actor's channel exists, ...) were dropped.
+				if (bunch.chType == CHTYPE_None)
+				{
+					auto typeIt = channelTypes.find(bunch.chIndex);
+					if (typeIt != channelTypes.end())
+						bunch.chType = typeIt->second;
+					else if (DebugNet())
+						fprintf(stderr, "[Net] RemoteConnection: bunch for channel %d that was never opened - ignoring\n", bunch.chIndex);
+				}
+				else if (bunch.bOpen)
+				{
+					channelTypes[bunch.chIndex] = bunch.chType;
+					lastReliableSequence.erase(bunch.chIndex);
+				}
+
+				// A reliable bunch the server sends again (it missed our ack) must be handled only once,
+				// or its RPCs run twice. ChSequence counts up per channel and wraps at MAX_CHSEQUENCE.
+				if (bunch.bReliable)
+				{
+					auto seqIt = lastReliableSequence.find(bunch.chIndex);
+					if (seqIt != lastReliableSequence.end())
+					{
+						int age = (seqIt->second - bunch.chSequence + (int)MAX_CHSEQUENCE) % (int)MAX_CHSEQUENCE;
+						if (age < (int)MAX_CHSEQUENCE / 2)
+						{
+							if (DebugNet())
+								fprintf(stderr, "[Net] RemoteConnection: reliable bunch %d on channel %d already handled - skipping\n", bunch.chSequence, bunch.chIndex);
+							continue;
+						}
+					}
+					lastReliableSequence[bunch.chIndex] = bunch.chSequence;
+				}
+				if (bunch.bClose)
+				{
+					channelTypes.erase(bunch.chIndex);
+					lastReliableSequence.erase(bunch.chIndex);
+				}
+
 				// Record every channel index the server ever opens, regardless of type or whether
 				// we otherwise do anything with this bunch - AllocateFileChannelIndex() needs this
 				// to avoid picking an index the server already claimed for something else (e.g. one

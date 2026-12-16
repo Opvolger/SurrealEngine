@@ -173,6 +173,8 @@ private:
 	std::map<int, RemoteFileDownload> activeDownloads; // chIndex -> download in progress on that channel
 	std::vector<RemotePackageMapEntry> packageMapList; // every USES package, in arrival order
 	std::map<int, UActor*> activeActorChannels; // chIndex -> actor, for channels currently open
+	std::map<int, int> channelTypes; // chIndex -> ChType as the server opened it (unreliable bunches don't repeat it)
+	std::map<int, int> lastReliableSequence; // chIndex -> ChSequence of the newest reliable bunch handled
 	std::set<int> spawnedActorChannels; // channels whose actor we spawned from the server's class reference (as opposed to a level actor): closing one destroys it
 	std::map<UActor*, int> actorChannelsByActor; // reverse lookup - which channel a dynamic actor is on
 
