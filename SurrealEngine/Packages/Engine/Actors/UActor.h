@@ -916,6 +916,7 @@ public:
 
 protected:
 	static constexpr float stepDownDeltaFactor = 1.3f;
+	static constexpr float maxFloorHover = 4.0f; // see TryStepToGround
 
 private:
 	void AddBasedActor(UActor* actor);

@@ -2151,6 +2151,11 @@ void RemoteConnection::Tick(float elapsed)
 			pawn->GetFloat("AirSpeed"), pawn->GetFloat("WaterSpeed"), pawn->GetFloat("AirControl"), pawn->GetFloat("JumpZ"), (int)pawn->GetBool("bIsWalking"), (int)pawn->Physics());
 		fprintf(stderr, "[Net] PAWNHUD HUDType=%s myHUD=%s Player=%s\n", pawn->HUDType() ? pawn->HUDType()->Name.ToString().c_str() : "(none)",
 			pawn->myHUD() ? pawn->myHUD()->Name.ToString().c_str() : "(none)", pawn->Player() ? "set" : "(none)");
+		{
+			CollisionHit down = pawn->TryMove(vec3(0.0f, 0.0f, -50.0f), true);
+			fprintf(stderr, "[Net] PAWNFLOOR z=%.2f CollisionHeight=%.2f CollisionRadius=%.2f floorDist=%.2f normalZ=%.2f\n", pawn->Location().z,
+				pawn->CollisionHeight(), pawn->CollisionRadius(), down.Fraction * 50.0f, down.Normal.z);
+		}
 		fprintf(stderr, "[Net] PAWNOWN PRI=%s HUDOwner=%s Weapon=%s ViewRotation=(%d,%d,%d) Rotation=(%d,%d,%d)\n",
 			pawn->PlayerReplicationInfo() ? pawn->PlayerReplicationInfo()->Name.ToString().c_str() : "(none)",
 			pawn->myHUD() && pawn->myHUD()->Owner() ? pawn->myHUD()->Owner()->Name.ToString().c_str() : "(none)",

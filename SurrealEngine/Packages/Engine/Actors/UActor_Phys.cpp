@@ -240,10 +240,16 @@ bool UActor::TryStepToGround(vec3 stepDownDelta)
 		return false;
 	}
 
-	// We could reach the ground. Step down there.
-	floorHit = TryMove(stepDownDelta);
-	if (floorHit.Fraction != 1.0f)
-		SetBase(floorHit.Actor, true);
+	// We could reach the ground. Step down, but no further than maxFloorHover above it: a pawn
+	// already hovering that little above the floor stays where it is. Real UE1 keeps a walking
+	// pawn a few units above the floor (a UT 469 server puts it 3.8 units higher than flat on the
+	// floor). Snapping to the floor here undid every ClientAdjustPosition of a network game right
+	// away, so the server corrected nearly every move and the view shook up and down.
+	float stepDownLength = length(stepDownDelta);
+	float floorDist = floorHit.Fraction * stepDownLength;
+	if (floorDist > maxFloorHover)
+		TryMove(stepDownDelta * ((floorDist - maxFloorHover) / stepDownLength));
+	SetBase(floorHit.Actor, true);
 	return true;
 }
 
