@@ -23,6 +23,7 @@ public:
 	void ShowCursor(std::optional<bool> bShow);
 	void StretchRawBackground(std::optional<bool> bStretch);
 
+	void InitWindow() override;
 	void WindowReady() override;
 	void PostDrawWindow(UGC* gc) override;
 
@@ -38,6 +39,8 @@ public:
 	bool OnWindowKeyChar(std::string chars);
 	bool OnWindowKeyDown(EInputKey key);
 	bool OnWindowKeyUp(EInputKey key);
+
+	void UpdateFocus();
 
 	bool IsCursorVisible();
 	bool IsModalOpen();

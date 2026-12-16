@@ -104,6 +104,8 @@ static const std::map<std::string, KnownUE1Games> SHA1Database = {
 	{"4325ca919d7fc807848aa8338d8d32ea43734c89", KnownUE1Games::UT99_436},
 	// Unreal Tournament, v436, Unpatched OldUnreal version
 	{"9e1aa180faaa0a92f0bd33462e05cbcb2101f6a6", KnownUE1Games::UT99_436},
+	// Unreal Tournament, v436, Windows EU version
+	{"27d2d9c7ab6baa843222804ad78892646edb9983", KnownUE1Games::UT99_436},
 
 	// Unreal Tournament, v451b, Windows + Linux versions
 	// Windows
@@ -154,6 +156,8 @@ static const std::map<std::string, KnownUE1Games> SHA1Database = {
 	{"2a933e26aa9cfb33b37f78afe21434caa031f14a", KnownUE1Games::DEUS_EX_1112fm},
 	// Deus Ex, v1112fm - Steam Version
 	{"af951ddd35b38e8d9cc8501b8a50a02a3ab6cae7", KnownUE1Games::DEUS_EX_1112fm},
+	// Deus Ex, v1112fm - Kentie's launcher
+	{"3e572ca448fc00010bee24fcac12bd82bc55fdc6", KnownUE1Games::DEUS_EX_1112fm},
 
 	// Nerf, Version 300
 	{"7026a49ba2bc71ff52653589661c6d8cda3a8748", KnownUE1Games::NERF_300},

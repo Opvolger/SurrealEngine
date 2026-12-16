@@ -16,13 +16,14 @@ BspClipper::~BspClipper()
 {
 }
 
-void BspClipper::Setup(const mat4& world_to_projection, const Array<PortalSpan>& portalSpans, const vec4& portalPlane)
+void BspClipper::Setup(const mat4& vertex_to_projection, const mat4& vertex_to_portal_plane, const Array<PortalSpan>& portalSpans, const vec4& portalPlane)
 {
-	WorldToProjection = world_to_projection;
-	FrustumClip = FrustumPlanes(world_to_projection);
+	VertexToProjection = vertex_to_projection;
+	VertexToPortalPlane = vertex_to_portal_plane;
+	FrustumClip = FrustumPlanes(VertexToProjection);
 	PortalPlane = portalPlane;
 
-	ClipSpan left = { (int16_t)0x8000, 0 };
+	ClipSpan left = { (int16_t)-0x8000, 0 };
 	ClipSpan right = { (int16_t)ViewportWidth, (int16_t)0x7fff };
 	for (auto& line : Viewport)
 	{
@@ -71,14 +72,14 @@ bool BspClipper::CheckSurface(const vec3* vertices, uint32_t count, bool solid)
 	ShadedVertex* triverts[3] = { &buffer[0], &buffer[1], &buffer[2] };
 
 	bool result = false;
-	triverts[0]->position = WorldToProjection * vec4(vertices[0], 1.0f);
-	triverts[0]->clipDistance = dot(PortalPlane, vec4(vertices[0], 1.0f));
-	triverts[1]->position = WorldToProjection * vec4(vertices[1], 1.0f);
-	triverts[1]->clipDistance = dot(PortalPlane, vec4(vertices[1], 1.0f));
+	triverts[0]->position = VertexToProjection * vec4(vertices[0], 1.0f);
+	triverts[0]->clipDistance = dot(PortalPlane, VertexToPortalPlane * vec4(vertices[0], 1.0f));
+	triverts[1]->position = VertexToProjection * vec4(vertices[1], 1.0f);
+	triverts[1]->clipDistance = dot(PortalPlane, VertexToPortalPlane * vec4(vertices[1], 1.0f));
 	for (uint32_t i = 2; i < count; i++)
 	{
-		triverts[2]->position = WorldToProjection * vec4(vertices[i], 1.0f);
-		triverts[2]->clipDistance = dot(PortalPlane, vec4(vertices[i], 1.0f));
+		triverts[2]->position = VertexToProjection * vec4(vertices[i], 1.0f);
+		triverts[2]->clipDistance = dot(PortalPlane, VertexToPortalPlane * vec4(vertices[i], 1.0f));
 		result |= DrawTriangle(triverts, solid, false);
 		std::swap(triverts[1], triverts[2]);
 	}
@@ -87,6 +88,10 @@ bool BspClipper::CheckSurface(const vec3* vertices, uint32_t count, bool solid)
 
 bool BspClipper::IsAABBVisible(const BBox& bbox)
 {
+	// Check if its on the wrong side of the portal plane
+	if (FrustumPlanes::planeAABB(PortalPlane, bbox) == IntersectionTestResult::outside)
+		return false;
+
 	// First quickly check if we can rule it out using the frustum planes
 	int bits = FrustumClip.testIntersecting(bbox);
 	if (bits == -1) // outside
@@ -100,14 +105,14 @@ bool BspClipper::IsAABBVisible(const BBox& bbox)
 	// Vertices of the AABB
 	vec4 verts[8] =
 	{
-		WorldToProjection * vec4(bbox.min.x, bbox.min.y, bbox.min.z, 1.0f),
-		WorldToProjection * vec4(bbox.max.x, bbox.min.y, bbox.min.z, 1.0f),
-		WorldToProjection * vec4(bbox.min.x, bbox.max.y, bbox.min.z, 1.0f),
-		WorldToProjection * vec4(bbox.max.x, bbox.max.y, bbox.min.z, 1.0f),
-		WorldToProjection * vec4(bbox.min.x, bbox.min.y, bbox.max.z, 1.0f),
-		WorldToProjection * vec4(bbox.max.x, bbox.min.y, bbox.max.z, 1.0f),
-		WorldToProjection * vec4(bbox.min.x, bbox.max.y, bbox.max.z, 1.0f),
-		WorldToProjection * vec4(bbox.max.x, bbox.max.y, bbox.max.z, 1.0f)
+		VertexToProjection* vec4(bbox.min.x, bbox.min.y, bbox.min.z, 1.0f),
+		VertexToProjection * vec4(bbox.max.x, bbox.min.y, bbox.min.z, 1.0f),
+		VertexToProjection * vec4(bbox.min.x, bbox.max.y, bbox.min.z, 1.0f),
+		VertexToProjection * vec4(bbox.max.x, bbox.max.y, bbox.min.z, 1.0f),
+		VertexToProjection * vec4(bbox.min.x, bbox.min.y, bbox.max.z, 1.0f),
+		VertexToProjection * vec4(bbox.max.x, bbox.min.y, bbox.max.z, 1.0f),
+		VertexToProjection * vec4(bbox.min.x, bbox.max.y, bbox.max.z, 1.0f),
+		VertexToProjection * vec4(bbox.max.x, bbox.max.y, bbox.max.z, 1.0f)
 	};
 
 	float viewport_x = 0.0f;
@@ -201,7 +206,8 @@ bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 
 	bool collect = CollectSpans;
 	bool visible = false;
-	for (size_t pos = 0; pos < line.size(); pos++)
+	size_t pos = 0;
+	while (pos + 1 < line.size())
 	{
 		ClipSpan& span = line[pos];
 		ClipSpan& nextspan = line[pos + 1];
@@ -229,29 +235,29 @@ bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 			if (left == span.x1)
 			{
 				span.x1 = right;
-				if (span.x1 == nextspan.x0)
-				{
-					span.x1 = nextspan.x1;
-					line.erase(line.begin() + pos + 1);
-				}
+				if (span.x1 != nextspan.x0)
+					break;
+
+				span.x1 = nextspan.x1;
+				line.erase(line.begin() + pos + 1);
 			}
 			else if (right == nextspan.x0)
 			{
 				nextspan.x0 = left;
-				if (span.x1 == nextspan.x0)
-				{
-					span.x1 = nextspan.x1;
-					line.erase(line.begin() + pos + 1);
-				}
+				pos++;
 			}
 			else
 			{
-				pos++;
 				ClipSpan span;
 				span.x0 = left;
 				span.x1 = right;
-				line.insert(line.begin() + pos, span);
+				line.insert(line.begin() + pos + 1, span);
+				break;
 			}
+		}
+		else
+		{
+			pos++;
 		}
 	}
 	return visible;

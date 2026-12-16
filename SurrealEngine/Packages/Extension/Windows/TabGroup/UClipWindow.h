@@ -7,12 +7,14 @@ class UClipWindow : public UTabGroupWindow
 public:
 	using UTabGroupWindow::UTabGroupWindow;
 
+	void InitWindow() override;
 	void ParentRequestedPreferredSize(bool bWidthSpecified, float& preferredWidth, bool bHeightSpecified, float& preferredHeight) override;
 	void ConfigurationChanged() override;
+	bool ChildRequestedReconfiguration(UWindow* childWin) override;
 
 	void EnableSnapToUnits(std::optional<bool> bNewSnapToUnits);
 	void ForceChildSize(std::optional<bool> bNewForceChildWidth, std::optional<bool> bNewForceChildHeight);
-	UObject* GetChild();
+	UWindow* GetChild();
 	void GetChildPosition(int& pNewX, int& pNewY);
 	void GetUnitSize(int& pAreaHSize, int& pAreaVSize, int& pChildHSize, int& childVSize);
 	void ResetUnitHeight();
@@ -22,6 +24,14 @@ public:
 	void SetUnitHeight(int vUnits);
 	void SetUnitSize(int hUnits, int vUnits);
 	void SetUnitWidth(int hUnits);
+
+	bool MouseButtonPressed(float pointX, float pointY, EInputKey button, int numClicks) override;
+
+	UTexture* GetCursor() override;
+	Color GetCursorColor() override;
+	UTexture* GetCursorShadow() override;
+	float GetCursorHotX() override;
+	float GetCursorHotY() override;
 
 	int& areaHSize() { return Value<int>(PropOffsets_ClipWindow.areaHSize); }
 	int& areaVSize() { return Value<int>(PropOffsets_ClipWindow.areaVSize); }

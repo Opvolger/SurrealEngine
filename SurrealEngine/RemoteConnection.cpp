@@ -1374,7 +1374,7 @@ bool RemoteConnection::DecodeParamValue(BitReader& br, UProperty* param, Express
 // the function's RepIndex (ReadInt bounded by the class's MaxIndex), then each parameter in order - a
 // bool is just its bit, anything else is a "present" bit (set when the value isn't zero) followed by
 // the value itself when present.
-bool RemoteConnection::TrySendRPC(UObject* instance, UFunction* function, const Array<ExpressionValue>& args)
+bool RemoteConnection::TrySendRPC(UObject* instance, UFunction* function, const ArrayView<ExpressionValue>& args)
 {
 	if (!loadedNetworkMap || handle == remote_invalid_socket_value || !function || !AllFlags(function->FuncFlags, FunctionFlags::Net))
 		return false;
@@ -1967,7 +1967,7 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 					? UObject::TryCast<UWeapon>(callArgs[0].ToObject()) : nullptr;
 				try
 				{
-					Frame::Call(function, actor, std::move(callArgs));
+					Frame::Call(function, actor, { callArgs.data(), callArgs.size() });
 					if (readiedWeapon && UObject::TryCast<UPlayerPawn>(actor) && actor == (UActor*)(engine && engine->viewport ? engine->viewport->Actor() : nullptr))
 						readiedWeapon->SetBool("bCanClientFire", true);
 				}
@@ -2012,7 +2012,10 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 						fprintf(stderr, "[Net] RemoteConnection: calling SetHand(%.1f) on our new %s\n", ownPawn->Handedness(), weapon->Class->Name.ToString().c_str());
 					// Called directly rather than as an event: SetHand isn't "simulated", which CallEvent would skip on a replica.
 					if (UFunction* setHand = FindEventFunction(weapon, NameString("SetHand")))
-						Frame::Call(setHand, weapon, { ExpressionValue::FloatValue(ownPawn->Handedness()) });
+						{
+						ExpressionValue handArg = ExpressionValue::FloatValue(ownPawn->Handedness());
+						Frame::Call(setHand, weapon, { &handArg, 1 });
+					}
 				}
 			}
 		}

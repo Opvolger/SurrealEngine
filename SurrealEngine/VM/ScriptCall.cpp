@@ -95,7 +95,7 @@ ExpressionValue CallEvent(UObject* Context, EventName eventname, Array<Expressio
 	if (func && SkipOnSimulatedProxy(Context, func))
 		return ExpressionValue::NothingValue();
 	if (func)
-		return Frame::Call(func, Context, std::move(args));
+		return Frame::Call(func, Context, { args.data(), args.size() });
 	else
 		return ExpressionValue::NothingValue();
 }
@@ -115,7 +115,7 @@ ExpressionValue CallEvent(UObject* Context, const NameString& name, Array<Expres
 	if (func && SkipOnSimulatedProxy(Context, func))
 		return ExpressionValue::NothingValue();
 	if (func)
-		return Frame::Call(func, Context, std::move(args));
+		return Frame::Call(func, Context, { args.data(), args.size() });
 	else
 		return ExpressionValue::NothingValue();
 }

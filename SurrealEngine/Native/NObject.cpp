@@ -580,7 +580,7 @@ void NObject::Disable(UObject* Self, const NameString& ProbeFunc)
 
 void NObject::CriticalDelete(UObject* Self, UObject* myObject)
 {
-	LogUnimplemented("Object.CriticalDelete");
+	Self->CriticalDelete();
 }
 
 void NObject::Divide_U227(std::string& Src, std::string& Divider, std::string& LeftPart, std::string& RightPart, BitfieldBool& ReturnValue)
@@ -882,7 +882,7 @@ void NObject::GetPropertyText(UObject* Self, const std::string& PropName, std::s
 		if (prop->Name == PropName)
 		{
 			void* data = Self->PropertyData.Ptr(prop);
-			ReturnValue = prop->PrintValue(data);
+			ReturnValue = prop->GetValueAsString(data);
 			return;
 		}
 	}

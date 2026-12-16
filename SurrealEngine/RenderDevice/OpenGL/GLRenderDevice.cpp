@@ -221,7 +221,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	{
 		glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, SceneBuffers.DepthBuffer->Handle);
 		SetDebugName(SceneBuffers.DepthBuffer, "SceneBuffers.DepthBuffer");
-		glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, SceneBuffers.Multisample, GL_DEPTH_COMPONENT32F, SceneBuffers.Width, SceneBuffers.Height, GL_FALSE);
+		glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, SceneBuffers.Multisample, GL_DEPTH32F_STENCIL8, SceneBuffers.Width, SceneBuffers.Height, GL_FALSE);
 		glTexParameteri(GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_MAX_LEVEL, 0);
 		ThrowIfGLError("glTexStorage2DMultisample(SceneBuffers.DepthBuffer) failed");
 	}
@@ -229,7 +229,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	{
 		glBindTexture(GL_TEXTURE_2D, SceneBuffers.DepthBuffer->Handle);
 		SetDebugName(SceneBuffers.DepthBuffer, "SceneBuffers.DepthBuffer");
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, SceneBuffers.Width, SceneBuffers.Height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, SceneBuffers.Width, SceneBuffers.Height, 0, GL_DEPTH_STENCIL, GL_DEPTH32F_STENCIL8, nullptr);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 		ThrowIfGLError("glTexImage2D(SceneBuffers.DepthBuffer) failed");
 	}
@@ -249,7 +249,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	SetDebugName(SceneBuffers.Framebuffer, "SceneBuffers.Framebuffer");
 	glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, SceneBuffers.ColorBuffer->Handle, 0);
 	glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, SceneBuffers.HitBuffer->Handle, 0);
-	glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, SceneBuffers.DepthBuffer->Handle, 0);
+	glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, SceneBuffers.DepthBuffer->Handle, 0);
 	ThrowIfGLError("Creating SceneBuffers.Framebuffer failed");
 
 	SceneBuffers.HitFramebuffer = std::make_shared<GLFramebuffer>();
@@ -316,18 +316,22 @@ void GLRenderDevice::CreateScenePass()
 	ScenePass.VertexShader = CreateVertexShader("ScenePass.VertexShader", "shaders/Scene.vert");
 	ScenePass.FragmentShader = CreateFragmentShader("ScenePass.PixelShader", "shaders/Scene.frag");
 	ScenePass.FragmentShaderAlphaTest = CreateFragmentShader("ScenePass.PixelShaderAlphaTest", "shaders/Scene.frag", { "ALPHATEST" });
+	ScenePass.FragmentShaderDepthClear = CreateFragmentShader("ScenePass.PixelShaderDepthClear", "shaders/Scene.frag", { "DEPTHCLEAR" });
 	ScenePass.ShaderProgram = CreateProgram("ScenePass.ShaderProgram", ScenePass.VertexShader, ScenePass.FragmentShader);
 	ScenePass.ShaderProgramAlphaTest = CreateProgram("ScenePass.ShaderProgramAlphaTest", ScenePass.VertexShader, ScenePass.FragmentShaderAlphaTest);
+	ScenePass.ShaderProgramDepthClear = CreateProgram("ScenePass.ShaderProgramDepthClear", ScenePass.VertexShader, ScenePass.FragmentShaderDepthClear);
 
 	CreateSceneSamplers();
 
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; i < 4; i++)
 	{
 		GLRasterizerDesc rasterizerDesc = {};
 		rasterizerDesc.CullEnable = false;
 		rasterizerDesc.FrontCounterClockwise = false;
 		rasterizerDesc.DepthClipEnable = false; // Avoid clipping the weapon. The UE1 engine clips the geometry anyway.
 		rasterizerDesc.MultisampleEnable = i == 1;
+		rasterizerDesc.DepthBias = i > 1 ? -128 : 0;
+		rasterizerDesc.SlopeScaledDepthBias = i > 1 ? -1.0f : 0;
 		ScenePass.RasterizerState[i] = CreateRasterizerState(rasterizerDesc);
 	}
 
@@ -399,6 +403,14 @@ void GLRenderDevice::CreateScenePass()
 			depthStencilDesc.DepthWriteMask = true;
 		else
 			depthStencilDesc.DepthWriteMask = false;
+
+		depthStencilDesc.StencilEnable = true;
+		depthStencilDesc.StencilMask = 0xff;
+		depthStencilDesc.StencilFunc = GL_EQUAL;
+		depthStencilDesc.StencilPassOp = GL_KEEP;
+		depthStencilDesc.StencilFailOp = GL_KEEP;
+		depthStencilDesc.StencilDepthFailOp = GL_KEEP;
+
 		ScenePass.Pipelines[i].DepthStencilState = CreateDepthStencilState(depthStencilDesc);
 
 		if ((i & 16) || i == 32) // PF_Masked or PF_SubpixelFont
@@ -407,6 +419,53 @@ void GLRenderDevice::CreateScenePass()
 			ScenePass.Pipelines[i].ShaderProgram = ScenePass.ShaderProgram.get();
 
 		ScenePass.Pipelines[i].PrimitiveTopology = GL_TRIANGLES;
+
+		if ((i & 3) == 3 || i == 32)
+		{
+			ScenePass.Pipelines[i].RasterizerState[0] = ScenePass.RasterizerState[0].get();
+			ScenePass.Pipelines[i].RasterizerState[1] = ScenePass.RasterizerState[1].get();
+		}
+		else
+		{
+			ScenePass.Pipelines[i].RasterizerState[0] = ScenePass.RasterizerState[2].get();
+			ScenePass.Pipelines[i].RasterizerState[1] = ScenePass.RasterizerState[3].get();
+		}
+
+		ScenePass.TilePipelines[i] = ScenePass.Pipelines[i];
+		ScenePass.TilePipelines[i].RasterizerState[0] = ScenePass.RasterizerState[0].get();
+		ScenePass.TilePipelines[i].RasterizerState[1] = ScenePass.RasterizerState[1].get();
+	}
+
+	// Stencil pipelines
+	for (int i = 0; i < 3; i++)
+	{
+		GLBlendDesc blendDesc = {};
+		blendDesc.IndependentBlendEnable = true;
+		blendDesc.RenderTarget[0].BlendEnable = false;
+		blendDesc.RenderTarget[0].RenderTargetWriteMask = 0;
+		blendDesc.RenderTarget[1].BlendEnable = false;
+		blendDesc.RenderTarget[1].RenderTargetWriteMask = 0;
+		ScenePass.StencilPipelines[i].BlendState = CreateBlendState(blendDesc);
+
+		GLDepthStencilDesc depthStencilDesc = {};
+		depthStencilDesc.DepthEnable = true;
+		depthStencilDesc.DepthFunc = (i == 0) ? GL_LEQUAL : GL_ALWAYS;
+		depthStencilDesc.DepthWriteMask = (i != 0);
+
+		static const GLenum stencilOps[] = { GL_INCR, GL_DECR, GL_KEEP };
+		depthStencilDesc.StencilEnable = true;
+		depthStencilDesc.StencilMask = 0xff;
+		depthStencilDesc.StencilFunc = GL_EQUAL;
+		depthStencilDesc.StencilPassOp = stencilOps[i];
+		depthStencilDesc.StencilFailOp = GL_KEEP;
+		depthStencilDesc.StencilDepthFailOp = GL_KEEP;
+
+		ScenePass.StencilPipelines[i].DepthStencilState = CreateDepthStencilState(depthStencilDesc);
+
+		ScenePass.StencilPipelines[i].ShaderProgram = i < 2 ? ScenePass.ShaderProgram.get() : ScenePass.ShaderProgramDepthClear.get();
+		ScenePass.StencilPipelines[i].PrimitiveTopology = GL_TRIANGLES;
+		ScenePass.StencilPipelines[i].RasterizerState[0] = ScenePass.RasterizerState[0].get();
+		ScenePass.StencilPipelines[i].RasterizerState[1] = ScenePass.RasterizerState[1].get();
 	}
 
 	// Line pipeline
@@ -519,7 +578,7 @@ void GLRenderDevice::CreateSceneSamplers()
 #else
 		glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, (i & 1) ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
 		glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, (i & 1) ? GL_NEAREST : GL_LINEAR);
-		if (i & 1)
+		if ((i & 1) == 0)
 			glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8.0f); // To do: we should check for this extension
 #endif
 		glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, addressmode);
@@ -561,10 +620,23 @@ void GLRenderDevice::ReleaseScenePass()
 	ScenePass.ConstantBuffer.reset();
 	ScenePass.RasterizerState[0].reset();
 	ScenePass.RasterizerState[1].reset();
+	ScenePass.RasterizerState[2].reset();
+	ScenePass.RasterizerState[3].reset();
 	ScenePass.ShaderProgram.reset();
 	ScenePass.ShaderProgramAlphaTest.reset();
+	ScenePass.ShaderProgramDepthClear.reset();
 	ReleaseSceneSamplers();
 	for (auto& pipeline : ScenePass.Pipelines)
+	{
+		pipeline.BlendState.reset();
+		pipeline.DepthStencilState.reset();
+	}
+	for (auto& pipeline : ScenePass.TilePipelines)
+	{
+		pipeline.BlendState.reset();
+		pipeline.DepthStencilState.reset();
+	}
+	for (auto& pipeline : ScenePass.StencilPipelines)
 	{
 		pipeline.BlendState.reset();
 		pipeline.DepthStencilState.reset();
@@ -626,7 +698,7 @@ void GLRenderDevice::ReleaseSceneBuffers()
 	}
 }
 
-GLRenderDevice::ScenePipelineState* GLRenderDevice::GetPipeline(uint32_t PolyFlags)
+GLRenderDevice::ScenePipelineState* GLRenderDevice::GetPipeline(uint32_t PolyFlags, bool tile)
 {
 	int index;
 	if (PolyFlags & PF_Translucent)
@@ -664,7 +736,7 @@ GLRenderDevice::ScenePipelineState* GLRenderDevice::GetPipeline(uint32_t PolyFla
 		index = 32;
 	}
 
-	return &ScenePass.Pipelines[index];
+	return tile ? &ScenePass.TilePipelines[index]  :&ScenePass.Pipelines[index];
 }
 
 void GLRenderDevice::RunBloomPass()
@@ -681,7 +753,7 @@ void GLRenderDevice::RunBloomPass()
 	glBindVertexArray(PresentPass.PPStepLayout->Handle);
 	SetRasterizerState(PresentPass.RasterizerState.get());
 	SetUniformBuffers(0, 1, cbs);
-	SetDepthStencilState(PresentPass.DepthStencilState.get());
+	SetDepthStencilState(PresentPass.DepthStencilState.get(), 0);
 	SetBlendState(PresentPass.BlendState.get());
 
 	GLViewport viewport = {};
@@ -1035,18 +1107,18 @@ void GLRenderDevice::Lock(vec4 InFlashScale, vec4 InFlashFog, vec4 ScreenClear, 
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glDepthMask(GL_TRUE);
 	glEnable(GL_DEPTH_TEST);
+	glEnable(GL_STENCIL_TEST);
 
 	glClearColor(color[0], color[1], color[2], color[3]);
 	glClearDepth(1.0f);
-	//glClearStencil(0);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT /* | GL_STENCIL_BUFFER_BIT*/);
+	glClearStencil(0);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ScenePass.IndexBuffer->Handle);
 	glBindVertexArray(ScenePass.InputLayout->Handle);
 
 	GLBuffer* cbs[1] = { ScenePass.ConstantBuffer.get() };
 	SetUniformBuffers(0, 1, cbs);
-	SetRasterizerState(ScenePass.RasterizerState[SceneBuffers.Multisample > 1].get());
 
 	MapVertices(true);
 
@@ -1169,7 +1241,7 @@ void GLRenderDevice::Unlock(bool Blit)
 		SetUniformBuffers(0, 1, cbs);
 		GLTexture2D* psResources[] = { SceneBuffers.PPImage[0].get(), PresentPass.DitherTexture.get() };
 		SetTextures(0, 2, psResources);
-		SetDepthStencilState(PresentPass.DepthStencilState.get());
+		SetDepthStencilState(PresentPass.DepthStencilState.get(), 0);
 		SetBlendState(PresentPass.BlendState.get());
 		glDrawArrays(GL_TRIANGLES, 0, 6);
 
@@ -1218,7 +1290,7 @@ void GLRenderDevice::Unlock(bool Blit)
 			SetRasterizerState(PresentPass.RasterizerState.get());
 			GLTexture2D* srvs[1] = { SceneBuffers.HitBuffer.get() };
 			SetTextures(0, 1, srvs);
-			SetDepthStencilState(PresentPass.DepthStencilState.get());
+			SetDepthStencilState(PresentPass.DepthStencilState.get(), 0);
 			SetBlendState(PresentPass.BlendState.get());
 
 			glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -1329,7 +1401,7 @@ void GLRenderDevice::SetHitLocation()
 	SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
 }
 
-void GLRenderDevice::DrawComplexSurface(SceneNode* Frame, SurfaceInfo& Surface, SurfaceFacet& Facet)
+void GLRenderDevice::DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Facet)
 {
 	uint32_t PolyFlags = ApplyPrecedenceRules(Surface.PolyFlags);
 
@@ -1514,7 +1586,7 @@ void GLRenderDevice::DrawComplexSurface(SceneNode* Frame, SurfaceInfo& Surface, 
 	if (info.fogmap != nulltex)
 		info.detailtex = info.fogmap;
 
-	SetPipeline(PolyFlags);
+	SetPipeline(PolyFlags, false);
 	SetDescriptorSet(PolyFlags, info);
 
 	DrawComplexSurfaceFaces(info);
@@ -1685,79 +1757,67 @@ void GLRenderDevice::DrawComplexSurfaceFaces(const ComplexSurfaceInfo& info)
 	}
 }
 
-void GLRenderDevice::DrawGouraudPolygon(SceneNode* Frame, TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags)
+void GLRenderDevice::DrawStencilPolygon(StencilPolygonType type, const vec3* Pts, int NumPts)
 {
-	if (NumPts < 3) return; // This can apparently happen!!
+	if (NumPts < 3) return;
+
+	SetPipeline(&ScenePass.StencilPipelines[(int)type]);
+	SetDescriptorSet(0);
+
+	auto alloc = ReserveVertices(NumPts, (NumPts - 2) * 3);
+	if (alloc.vptr)
+	{
+		GLSceneVertex* vptr = alloc.vptr;
+		uint32_t* iptr = alloc.iptr;
+		uint32_t vpos = alloc.vpos;
+
+		GLSceneVertex* vertex = vptr;
+		for (int i = 0; i < NumPts; i++)
+		{
+			const vec3* P = Pts + i;
+			vertex->Flags = 0;
+			vertex->Position.x = P->x;
+			vertex->Position.y = P->y;
+			vertex->Position.z = P->z;
+			vertex->TexCoord.s = 0.0f;
+			vertex->TexCoord.t = 0.0f;
+			vertex->TexCoord2.s = 0.0f;
+			vertex->TexCoord2.t = 0.0f;
+			vertex->TexCoord3.s = 0.0f;
+			vertex->TexCoord3.t = 0.0f;
+			vertex->TexCoord4.s = 0.0f;
+			vertex->TexCoord4.t = 0.0f;
+			vertex->Color.r = 1.0f;
+			vertex->Color.g = 1.0f;
+			vertex->Color.b = 1.0f;
+			vertex->Color.a = 1.0f;
+			vertex++;
+		}
+
+		uint32_t vstart = vpos;
+		uint32_t vcount = NumPts;
+		for (uint32_t i = vstart + 2; i < vstart + vcount; i++)
+		{
+			*(iptr++) = vstart;
+			*(iptr++) = i - 1;
+			*(iptr++) = i;
+		}
+
+		UseVertices(NumPts, (NumPts - 2) * 3);
+	}
+
+	Stats.StencilPolygons++;
+}
+
+void GLRenderDevice::DrawGouraudPolygon(TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags)
+{
+	if (NumPts < 3) return;
 
 	PolyFlags = ApplyPrecedenceRules(PolyFlags);
 
 	GLCachedTexture* tex = Textures->GetTexture(&Info, !!(PolyFlags & PF_Masked));
 
-	// Diagnostic escape hatch: set SE_DEBUG_READBACK_MESHTEX=1 for the same GPU-readback check
-	// as SE_DEBUG_READBACK_WORLDTEX, but for real Gouraud/mesh textures instead of world
-	// surfaces. A bot rendered as a flat black silhouette (zero shading variation, same visual
-	// signature as the black world surfaces) suggests this isn't strictly a world-vs-mesh split
-	// after all - some specific mesh textures may fail the exact same way. Capture several
-	// distinct, reasonably sized ones (not tiny HUD icons) and compare each against its own
-	// CPU-side source data, the same way SE_DEBUG_READBACK_WORLDTEX does.
-	static const bool debugReadbackMeshTex = std::getenv("SE_DEBUG_READBACK_MESHTEX") != nullptr;
-	static std::vector<GLuint> debugReadbackMeshTexSeen;
-	if (debugReadbackMeshTex && debugReadbackMeshTexSeen.size() < 8 && tex != nulltex && tex->Texture)
-	{
-		GLuint handle = tex->Texture->Handle;
-		bool alreadySeen = std::find(debugReadbackMeshTexSeen.begin(), debugReadbackMeshTexSeen.end(), handle) != debugReadbackMeshTexSeen.end();
-		GLint w = 0, h = 0;
-		glBindTexture(GL_TEXTURE_2D, handle);
-		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-		if (!alreadySeen && w >= 64 && h >= 64)
-		{
-			debugReadbackMeshTexSeen.push_back(handle);
-			std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4);
-			glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-			GLenum err = glGetError();
-			size_t center = ((pixels.size() / 2) / 4) * 4;
-			int nonblack = 0;
-			uint64_t sumR = 0, sumG = 0, sumB = 0;
-			for (size_t i = 0; i < pixels.size(); i += 4)
-			{
-				if (pixels[i] || pixels[i + 1] || pixels[i + 2])
-					nonblack++;
-				sumR += pixels[i];
-				sumG += pixels[i + 1];
-				sumB += pixels[i + 2];
-			}
-			uint32_t texelCount = static_cast<uint32_t>(w) * h;
-			fprintf(stderr, "[Readback] Mesh tex handle=%u %dx%d glGetTexImage err=0x%04x\n",
-				handle, w, h, err);
-			fprintf(stderr, "[Readback] %d/%u texels non-black. Avg=(%u,%u,%u) First=(%u,%u,%u,%u) Center=(%u,%u,%u,%u)\n",
-				nonblack, texelCount,
-				(unsigned)(sumR / texelCount), (unsigned)(sumG / texelCount), (unsigned)(sumB / texelCount),
-				pixels[0], pixels[1], pixels[2], pixels[3],
-				pixels[center], pixels[center + 1], pixels[center + 2], pixels[center + 3]);
-
-			if (Info.Format == TextureFormat::P8 && Info.Palette && Info.NumMips > 0 && Info.Mips && !Info.Mips[0].Data.empty())
-			{
-				const UnrealMipmap& mip = Info.Mips[0];
-				const TextureColor* palette = Info.Palette;
-				uint64_t cpuSumR = 0, cpuSumG = 0, cpuSumB = 0;
-				size_t texelN = (size_t)mip.Width * mip.Height;
-				for (size_t i = 0; i < texelN && i < mip.Data.size(); i++)
-				{
-					const TextureColor& c = palette[mip.Data[i]];
-					cpuSumR += c.R;
-					cpuSumG += c.G;
-					cpuSumB += c.B;
-				}
-				fprintf(stderr, "[Readback] CPU source (P8+palette) for same texture: %dx%d Avg=(%u,%u,%u)\n",
-					mip.Width, mip.Height,
-					(unsigned)(cpuSumR / texelN), (unsigned)(cpuSumG / texelN), (unsigned)(cpuSumB / texelN));
-			}
-		}
-		glBindTexture(GL_TEXTURE_2D, 0);
-	}
-
-	SetPipeline(PolyFlags);
+	SetPipeline(PolyFlags, false);
 	SetDescriptorSet(PolyFlags, tex);
 
 	float UMult = tex->UMult;
@@ -1840,7 +1900,7 @@ void GLRenderDevice::DrawGouraudPolygon(SceneNode* Frame, TextureInfo& Info, con
 	Stats.GouraudPolygons++;
 }
 
-void GLRenderDevice::DrawTile(SceneNode* Frame, TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags)
+void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags)
 {
 	PolyFlags = ApplyPrecedenceRules(PolyFlags);
 
@@ -1863,7 +1923,7 @@ void GLRenderDevice::DrawTile(SceneNode* Frame, TextureInfo& Info, float X, floa
 	float v1 = (V + VL) * VMult;
 	bool clamp = (u0 >= 0.0f && u1 <= 1.00001f && v0 >= 0.0f && v1 <= 1.00001f);
 
-	SetPipeline(PolyFlags);
+	SetPipeline(PolyFlags, true);
 	SetDescriptorSet(PolyFlags, tex, clamp);
 
 	if (SceneBuffers.Multisample > 1)
@@ -1900,8 +1960,8 @@ void GLRenderDevice::DrawTile(SceneNode* Frame, TextureInfo& Info, float X, floa
 
 		float rfx2z = RFX2 * Z;
 		float rfy2z = RFY2 * Z;
-		X -= Frame->FX2;
-		Y -= Frame->FY2;
+		X -= CurrentFrame->FX2;
+		Y -= CurrentFrame->FY2;
 		XL += X;
 		YL += Y;
 		U *= UMult;
@@ -2001,12 +2061,11 @@ vec4 GLRenderDevice::ApplyInverseGamma(vec4 color)
 	return vec4(pow(color.r, gammaRed), pow(color.g, gammaGreen), pow(color.b, gammaBlue), color.a);
 }
 
-void GLRenderDevice::Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
+void GLRenderDevice::Draw3DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
 {
-	// P1 = P1.TransformPointBy(Frame->Coords);
-	// P2 = P2.TransformPointBy(Frame->Coords);
 	if (IsOrtho)
 	{
+		auto Frame = CurrentFrame;
 		P1.x = (P1.x) / Frame->Zoom + Frame->FX2;
 		P1.y = (P1.y) / Frame->Zoom + Frame->FY2;
 		P1.z = 1;
@@ -2016,11 +2075,11 @@ void GLRenderDevice::Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags
 
 		if (std::abs(P2.x - P1.x) + std::abs(P2.y - P1.y) >= 0.2)
 		{
-			Draw2DLine(Frame, Color, LineFlags, P1, P2);
+			Draw2DLine(Color, LineFlags, P1, P2);
 		}
 		else if (IsOrthoLowDetail)
 		{
-			Draw2DPoint(Frame, Color, LINE_None, P1.x - 1, P1.y - 1, P1.x + 1, P1.y + 1, P1.z);
+			Draw2DPoint(Color, LINE_None, P1.x - 1, P1.y - 1, P1.x + 1, P1.y + 1, P1.z);
 		}
 	}
 	else
@@ -2048,7 +2107,7 @@ void GLRenderDevice::Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags
 	}
 }
 
-void GLRenderDevice::Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
+void GLRenderDevice::Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
 {
 	bool occlude = !!(LineFlags & LINE_DepthCued);
 	SetPipeline(&ScenePass.LinePipeline[occlude]);
@@ -2062,6 +2121,7 @@ void GLRenderDevice::Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags
 		uint32_t* iptr = alloc.iptr;
 		uint32_t vpos = alloc.vpos;
 
+		auto Frame = CurrentFrame;
 		vptr[0] = { 0, vec3(RFX2 * P1.z * (P1.x - Frame->FX2), RFY2 * P1.z * (P1.y - Frame->FY2), P1.z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 		vptr[1] = { 0, vec3(RFX2 * P2.z * (P2.x - Frame->FX2), RFY2 * P2.z * (P2.y - Frame->FY2), P2.z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 
@@ -2072,7 +2132,7 @@ void GLRenderDevice::Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags
 	}
 }
 
-void GLRenderDevice::Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z)
+void GLRenderDevice::Draw2DPoint(vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z)
 {
 	bool occlude = !!(LineFlags & LINE_DepthCued);
 	SetPipeline(&ScenePass.PointPipeline[occlude]);
@@ -2086,6 +2146,7 @@ void GLRenderDevice::Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineFlag
 		uint32_t* iptr = alloc.iptr;
 		uint32_t vpos = alloc.vpos;
 
+		auto Frame = CurrentFrame;
 		vptr[0] = { 0, vec3(RFX2 * Z * (X1 - Frame->FX2 - 0.5f), RFY2 * Z * (Y1 - Frame->FY2 - 0.5f), Z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 		vptr[1] = { 0, vec3(RFX2 * Z * (X2 - Frame->FX2 + 0.5f), RFY2 * Z * (Y1 - Frame->FY2 - 0.5f), Z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 		vptr[2] = { 0, vec3(RFX2 * Z * (X2 - Frame->FX2 + 0.5f), RFY2 * Z * (Y2 - Frame->FY2 + 0.5f), Z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
@@ -2099,6 +2160,15 @@ void GLRenderDevice::Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineFlag
 		iptr[5] = vpos + 3;
 
 		UseVertices(4, 6);
+	}
+}
+
+void GLRenderDevice::SetStencilRef(int reference)
+{
+	if (StencilRef != reference)
+	{
+		DrawBatches();
+		StencilRef = reference;
 	}
 }
 
@@ -2164,7 +2234,7 @@ void GLRenderDevice::ReadPixels(TextureColor* Pixels)
 		SetRasterizerState(PresentPass.RasterizerState.get());
 		SetUniformBuffers(0, 1, cbs);
 		SetTextures(0, 2, psResources);
-		SetDepthStencilState(PresentPass.DepthStencilState.get());
+		SetDepthStencilState(PresentPass.DepthStencilState.get(), 0);
 		SetBlendState(PresentPass.BlendState.get());
 		glDrawArrays(GL_TRIANGLES, 0, 6);
 
@@ -2231,10 +2301,11 @@ void GLRenderDevice::EndFlash()
 		SceneConstants.ObjectToProjection = mat4::identity();
 		SceneConstants.ObjectToView = mat4::identity();
 		SceneConstants.NearClip = vec4(0.0f, 0.0f, 0.0f, 0.0f);
+		SceneConstants.PortalClip = vec4(0.0f, 0.0f, 0.0f, 0.0f);
 
 		SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
 
-		SetPipeline(PF_Highlighted);
+		SetPipeline(PF_Highlighted, true);
 		SetDescriptorSet(0);
 
 		auto alloc = ReserveVertices(4, 6);
@@ -2292,6 +2363,7 @@ void GLRenderDevice::SetSceneNode(SceneNode* Frame)
 
 	SceneConstants.ObjectToView = Frame->WorldToView * Frame->ObjectToWorld;
 	SceneConstants.NearClip = Frame->NearClip;
+	SceneConstants.PortalClip = Frame->PortalClip;
 
 	SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
 }
@@ -2345,7 +2417,7 @@ void GLRenderDevice::SetBlendState(GLBlendState* blendState, const float* blendC
 		glBlendColor(blendConstants[0], blendConstants[1], blendConstants[2], blendConstants[3]);
 }
 
-void GLRenderDevice::SetDepthStencilState(GLDepthStencilState* depthStencilState)
+void GLRenderDevice::SetDepthStencilState(GLDepthStencilState* depthStencilState, int stencilRef)
 {
 	if (depthStencilState->desc.DepthEnable)
 		glEnable(GL_DEPTH_TEST);
@@ -2354,6 +2426,17 @@ void GLRenderDevice::SetDepthStencilState(GLDepthStencilState* depthStencilState
 
 	glDepthFunc(depthStencilState->desc.DepthFunc);
 	glDepthMask(depthStencilState->desc.DepthWriteMask ? GL_TRUE : GL_FALSE);
+
+	if (depthStencilState->desc.StencilEnable)
+	{
+		glEnable(GL_STENCIL_TEST);
+		glStencilFunc(depthStencilState->desc.StencilFunc, stencilRef, depthStencilState->desc.StencilMask);
+		glStencilOp(depthStencilState->desc.StencilFailOp, depthStencilState->desc.StencilDepthFailOp, depthStencilState->desc.StencilPassOp);
+	}
+	else
+	{
+		glDisable(GL_STENCIL_TEST);
+	}
 }
 
 void GLRenderDevice::SetRasterizerState(GLRasterizerState* rasterizerState)
@@ -2374,6 +2457,16 @@ void GLRenderDevice::SetRasterizerState(GLRasterizerState* rasterizerState)
 		glEnable(GL_MULTISAMPLE);
 	else
 		glDisable(GL_MULTISAMPLE);
+
+	if (rasterizerState->desc.DepthBias != 0)
+	{
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(rasterizerState->desc.SlopeScaledDepthBias, (GLfloat)rasterizerState->desc.DepthBias);
+	}
+	else
+	{
+		glDisable(GL_POLYGON_OFFSET_FILL);
+	}
 }
 
 void GLRenderDevice::SetUniformBuffers(int start, int count, GLBuffer** buffers)
@@ -2404,7 +2497,7 @@ void GLRenderDevice::SetSamplers(int start, int count, GLSampler** samplers)
 
 void GLRenderDevice::SetViewport(const GLViewport& viewport)
 {
-	glViewport((GLint)std::round(viewport.X), (GLint)std::round(viewport.Y), (GLsizei)std::round(viewport.Width), (GLsizei)std::round(viewport.Height));
+	glViewport((GLint)std::round(viewport.X), (GLint)std::round(CurrentSizeY - viewport.Y - viewport.Height), (GLsizei)std::round(viewport.Width), (GLsizei)std::round(viewport.Height));
 	glDepthRange((GLdouble)viewport.MinDepth, (GLdouble)viewport.MaxDepth);
 }
 
@@ -2489,7 +2582,8 @@ void GLRenderDevice::DrawEntry(const DrawBatchEntry& entry)
 	SetSamplers(0, 4, samplers);
 	SetTextures(0, 4, views);
 	SetBlendState(entry.Pipeline->BlendState.get(), entry.BlendConstants);
-	SetDepthStencilState(entry.Pipeline->DepthStencilState.get());
+	SetDepthStencilState(entry.Pipeline->DepthStencilState.get(), StencilRef);
+	SetRasterizerState(entry.Pipeline->RasterizerState[SceneBuffers.Multisample > 1]);
 
 	glDrawElements(entry.Pipeline->PrimitiveTopology, (GLsizei)icount, GL_UNSIGNED_INT, (void*)(entry.SceneIndexStart * sizeof(uint32_t)));
 	Stats.DrawCalls++;

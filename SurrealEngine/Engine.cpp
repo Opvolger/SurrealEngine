@@ -61,6 +61,7 @@
 #include "VM/ScriptCall.h"
 #include "Video/VideoPlayer.h"
 #include "Utils/Convert.h"
+#include "Utils/UTF8Reader.h"
 #include <chrono>
 #include <set>
 
@@ -95,6 +96,9 @@ Engine::Engine(GameLaunchInfo launchinfo) : LaunchInfo(launchinfo)
 		dxgc->Canvas() = canvas;
 		dxSaveInfo = UObject::Cast<UDXSaveInfo>(transientpkg->NewObject("DeusExSaveInfo", deusExPackage->GetClass("DeusExSaveInfo"), ObjectFlags::Transient));
 		dxConMissionList = UObject::Cast<UConversationMissionList>(packages->GetPackage("DeusExConText")->GetUObject("ConversationMissionList", "ConMissionList"));
+
+		// Console is blocked unless cheats are enabled! (well, sort of. They implemented it so badly you can still get there via Say and TeamSay...)
+		deusExPackage->GetClass("JCDentonMale")->GetDefaultObject<UPlayerPawnExt>()->bCheatsEnabled() = true;
 	}
 
 	std::string consolestr = packages->GetIniValue("system", "Engine.Engine", "Console");
@@ -102,6 +106,7 @@ Engine::Engine(GameLaunchInfo launchinfo) : LaunchInfo(launchinfo)
 	std::string consolecls = consolestr.substr(consolestr.find('.') + 1);
 	console = UObject::Cast<UConsole>(transientpkg->NewObject("console", packages->GetPackage(consolepkg)->GetClass(consolecls), ObjectFlags::Transient));
 
+	console->TopLine() = 64;
 	console->Viewport() = viewport;
 	canvas->Viewport() = viewport;
 	viewport->Console() = console;
@@ -175,7 +180,7 @@ void Engine::Run()
 		// Check if there is a new map to load (next level, saved game etc.): load it if that's the case
 
 		// Tick everything
-		if (LaunchInfo.IsUnreal1_227())
+		if (LaunchInfo.IsUnreal1_227() && viewport->Actor())
 			currentZoneTimeDilation = viewport->Actor()->PlayerReplicationInfo()->PlayerZone()->ZoneTimeDilation();
 
 		float realTimeElapsed = CalcTimeElapsed();
@@ -184,9 +189,11 @@ void Engine::Run()
 
 		TotalTime += realTimeElapsed;
 
-		if (EntryLevel)
+		if (EntryLevel && EntryLevel != Level)
 			EntryLevelInfo->TimeSeconds() += entryLevelElapsed;
-		LevelInfo->TimeSeconds() += levelElapsed;
+		if (Level)
+			LevelInfo->TimeSeconds() += levelElapsed;
+
 		Logger::Get()->SetTimeSeconds(LevelInfo->TimeSeconds());
 
 		// Update the time fields
@@ -202,6 +209,13 @@ void Engine::Run()
 		LevelInfo->Second() = timedesc->tm_sec;
 		LevelInfo->Millisecond() = 0; // No timedesc equivalent for LevelInfo->Millisecond()
 
+		// To do: set these to true if the frame rate is too low
+		if (LaunchInfo.ue1Version >= 436)
+		{
+			LevelInfo->bDropDetail() = false;
+			LevelInfo->bAggressiveLOD() = false;
+		}
+
 		UpdateInput(realTimeElapsed);
 		remoteConnection.Tick(realTimeElapsed);
 
@@ -210,14 +224,7 @@ void Engine::Run()
 		// Do NOT pause this Tick event otherwise some messages will stay on screen forever.
 		CallEvent(console, EventName::Tick, { ExpressionValue::FloatValue(levelElapsed) });
 
-		// To do: set these to true if the frame rate is too low
-		if (LaunchInfo.ue1Version >= 436)
-		{
-			LevelInfo->bDropDetail() = false;
-			LevelInfo->bAggressiveLOD() = false;
-		}
-
-		if (EntryLevel)
+		if (EntryLevel && EntryLevel != Level)
 			EntryLevel->Tick(entryLevelElapsed, m_GamePaused);
 		Level->Tick(levelElapsed, m_GamePaused);
 
@@ -333,6 +340,22 @@ void Engine::Run()
 			ClientTravelInfo.URL.Clear();
 			ClientTravelInfo.URL.Host.clear();
 		}
+
+		if (ClientTravelInfo.TravelToEntryLevel)
+		{
+			ClientTravelInfo.TravelToEntryLevel = false;
+			if (EntryLevel && Level != EntryLevel)
+			{
+				LogMessage("Client travel to entry");
+				audiodev->StopSounds();
+				UnloadMap();
+				LevelPackage = EntryLevelPackage;
+				Level = EntryLevel;
+				LevelInfo = EntryLevelInfo;
+				GameInfo = EntryGameInfo;
+				LoginPlayer();
+			}
+		}
 	}
 
 	LogMessage("Shutting down...");
@@ -379,6 +402,8 @@ void Engine::PlayAVI(const Array<std::string>& args)
 
 	playingAvi = true;
 	skipAvi = false;
+
+	ReleaseAllInput();
 
 	try
 	{
@@ -504,7 +529,7 @@ UnrealMipmap* Engine::PlayVideo(VideoPlayer* video, UnrealMipmap* background)
 	}
 
 	audiodev->SetViewport(nullptr);
-	audiodev->GetDevice()->PlayMusic(video->GetAudio());
+	audiodev->PlayMusic(video->GetAudio());
 
 	float timestamp = 0.0f;
 	int curframe = -1;
@@ -537,7 +562,7 @@ UnrealMipmap* Engine::PlayVideo(VideoPlayer* video, UnrealMipmap* background)
 		if (done)
 			break;
 
-		audiodev->GetDevice()->Update();
+		audiodev->Update();
 		GameWindow::ProcessEvents();
 
 		if (frame)
@@ -551,7 +576,7 @@ UnrealMipmap* Engine::PlayVideo(VideoPlayer* video, UnrealMipmap* background)
 		}
 	}
 
-	audiodev->GetDevice()->PlayMusic(nullptr);
+	audiodev->StopMusic();
 
 	if (quit || skipAvi)
 		return nullptr;
@@ -578,16 +603,21 @@ UConversationList* Engine::GetDeusExMission()
 
 void Engine::UpdateAudio()
 {
-	mat4 translate = mat4::translate(vec3(0.0f) - CameraLocation);
-	mat4 listener = Coords::ViewToAudioDev().ToMatrix() * Coords::Rotation(CameraRotation).ToMatrix() * translate;
-
 	audiodev->SetViewport(viewport);
-	audiodev->Update(listener);
+	audiodev->Update();
 }
 
 void Engine::ClientTravel(const std::string& newURL, ETravelType travelType, bool transferItems)
 {
 	UnrealURL url(newURL);
+
+	if (url.HasOption("entry"))
+	{
+		// Intro map travels to ?entry when escape is pressed.
+		// It wants EntryLevel to be active.
+		ClientTravelInfo.TravelToEntryLevel = true;
+		return;
+	}
 
 	// On a network client the server decides which level we are in. A travel request without a host (the
 	// server switching maps) means "reconnect to this same server": the network layer does that and the
@@ -686,26 +716,29 @@ void Engine::LoadEntryMap()
 	// The entry map is the map you see in the game when no other map is playing. For example when disconnected from a server. It is always loaded and running.
 	const auto entryMapName = packages->GetIniValue("System", "URL", "EntryMap", "Entry");
 	LoadMap(GetDefaultURL(entryMapName));
-	EntryLevelInfo = LevelInfo;
+	EntryLevelPackage = LevelPackage;
 	EntryLevel = Level;
-	EntryLevelPackage = std::move(LevelPackage);
-	LevelInfo = nullptr;
+	EntryLevelInfo = LevelInfo;
+	EntryGameInfo = GameInfo;
+	LevelPackage = nullptr;
 	Level = nullptr;
+	LevelInfo = nullptr;
+	GameInfo = nullptr;
 	viewport->Actor() = nullptr;
 }
 
 void Engine::UnloadMap()
 {
-	if (!LevelPackage)
-		return;
+	if (LevelPackage && LevelPackage != EntryLevelPackage)
+		packages->UnloadPackage(LevelPackage);
 
-	LevelInfo = nullptr;
-	if (packages->IsDeusEx())
-		DeusExLevelInfo = nullptr;
+	LevelPackage = nullptr;
 	Level = nullptr;
-	viewport->Actor() = nullptr;
+	LevelInfo = nullptr;
+	GameInfo = nullptr;
+	DeusExLevelInfo = nullptr;
 	dxRootWindow = nullptr;
-	packages->UnloadPackage(std::move(LevelPackage));
+	viewport->Actor() = nullptr;
 
 	// GC::Collect();
 }
@@ -716,9 +749,6 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
 
 	if (Level)
 		CallEvent(console, EventName::NotifyLevelChange);
-
-	if (url.HasOption("entry")) // Not sure what the purpose of this kind of travel is - do nothing for now.
-		return;
 
 	audiodev->StopSounds();
 	UnloadMap();
@@ -826,9 +856,6 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
 		auto stringProp = GC::Alloc<UStringProperty>("", nullptr, ObjectFlags::NoFlags);
 		std::string error;
 
-		// Only call PreBegin/Begin/PostBegin/SetInitialState for loaded objects. Spawned objects are added at the end of the Actors array.
-		size_t loadActorCount = Level->Actors.size();
-
 		LevelInfo->bStartup() = true;
 		if (GameInfo) // null for a network client - InitGame is server-only
 		{
@@ -838,17 +865,19 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
 		}
 
 		// Note: the events may spawn actors. We can't use iterators here.
-		for (size_t i = 0; i < loadActorCount; i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
-		for (size_t i = 0; i < loadActorCount; i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
-		for (size_t i = 0; i < loadActorCount; i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
-		for (size_t i = 0; i < loadActorCount; i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+		// Spawned objects must be initialized twice.
+		// DX breaks if SetInitialState isn't called a second time on the spawned inventory after DeusExCarcass.PostBeginPlay finishes.
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
 
 		if (engine->LaunchInfo.IsDeusEx())
 		{
-			for (size_t i = 0; i < loadActorCount; i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], "PostPostBeginPlay"); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], "PostPostBeginPlay"); }
 		}
 
-		for (size_t i = 0; i < loadActorCount; i++) { if (Level->Actors[i]) Level->Actors[i]->InitBase(); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) Level->Actors[i]->InitBase(); }
 		LevelInfo->bStartup() = false;
 	}
 
@@ -862,9 +891,6 @@ void Engine::LoadFromSaveFile(const UnrealURL& url)
 
 	if (Level)
 		CallEvent(console, EventName::NotifyLevelChange);
-
-	if (url.HasOption("entry")) // Not sure what the purpose of this kind of travel is - do nothing for now.
-		return;
 
 	Package* savefilePackage = nullptr;
 	uint32_t slotNum = 0;
@@ -1163,9 +1189,9 @@ float Engine::CalcTimeElapsed()
 std::string Engine::ParseClassName(std::string className)
 {
 	// Workaround for broken unrealscript code referencing windrv.windowsclient directly
-	if (className == "windrv.windowsclient")
+	if (StrTools::equals_ignore_case(className, "windrv.windowsclient"))
 	{
-		className = "ini:Engine.ViewportManager";
+		className = "ini:Engine.Engine.ViewportManager";
 	}
 
 	if (className.size() < 4 || className.substr(0, 4) != "ini:")
@@ -1226,10 +1252,13 @@ std::string Engine::ConsoleCommand(UObject* context, const std::string& commandl
 	}
 	else if (command == "stat" && args.size() == 2)
 	{
-		render->ShowRenderStats = 0;
+		render->ShowRenderStats = false;
+		render->ShowAudioStats = false;
 
 		if (args[1] == "render")
-			render->ShowRenderStats = 1;
+			render->ShowRenderStats = true;
+		else if (args[1] == "audio")
+			render->ShowAudioStats = true;
 	}
 	else if (command == "collisiondebug" && args.size() == 2)
 	{
@@ -1420,6 +1449,14 @@ std::string Engine::ConsoleCommand(UObject* context, const std::string& commandl
 		// Special input setting handling
 		if (className == "input")
 		{
+			keybindings[propertyName.ToString()] = value;
+			packages->SetIniValue("user", "Engine.Input", propertyName, value);
+			return {};
+		}
+
+		if (LaunchInfo.IsDeusEx() && className == "inputext")
+		{
+			// DeusEx version of input handling. How does this differ from the other one?
 			keybindings[propertyName.ToString()] = value;
 			packages->SetIniValue("user", "Engine.Input", propertyName, value);
 			return {};
@@ -1641,6 +1678,14 @@ void Engine::LoadKeybindings()
 		for (auto& it : inputAliases)
 			fprintf(stderr, "[Input] LoadKeybindings:   alias \"%s\" -> \"%s\"\n", it.first.c_str(), it.second.c_str());
 	}
+
+	if (LaunchInfo.IsDeusEx())
+	{
+		// Bind the tilde key to the console if it isn't bound to anything else
+		auto& binding = keybindings[keynames[IK_Tilde]];
+		if (binding.empty())
+			binding = "Type";
+	}
 }
 
 void Engine::UpdateInput(float timeElapsed)
@@ -1770,7 +1815,10 @@ void Engine::OnWindowMouseDown(const Point& pos, EInputKey key)
 	ReassertCursorLock();
 
 	if (engine->dxRootWindow && engine->dxRootWindow->OnWindowMouseDown(pos, key))
+	{
+		ReleaseAllInput();
 		return;
+	}
 
 	InputEvent(key, IST_Press);
 }
@@ -1778,7 +1826,10 @@ void Engine::OnWindowMouseDown(const Point& pos, EInputKey key)
 void Engine::OnWindowMouseDoubleclick(const Point& pos, EInputKey key)
 {
 	if (engine->dxRootWindow && engine->dxRootWindow->OnWindowMouseDoubleclick(pos, key))
+	{
+		ReleaseAllInput();
 		return;
+	}
 
 	// Double click event sequence is: mouse down, up, doubleclick, up
 	// Since we don't have double click events in the UE1 event system, the second click
@@ -1792,7 +1843,10 @@ void Engine::OnWindowMouseUp(const Point& pos, EInputKey key)
 		return;
 
 	if (engine->dxRootWindow && engine->dxRootWindow->OnWindowMouseUp(pos, key))
+	{
+		ReleaseAllInput();
 		return;
+	}
 
 	InputEvent(key, IST_Release);
 }
@@ -1803,7 +1857,10 @@ void Engine::OnWindowMouseWheel(const Point& pos, EInputKey key)
 		return;
 
 	if (engine->dxRootWindow && engine->dxRootWindow->OnWindowMouseWheel(pos, key))
+	{
+		ReleaseAllInput();
 		return;
+	}
 
 	InputEvent(key, IST_Press);
 	InputEvent(key, IST_Release);
@@ -1821,13 +1878,36 @@ void Engine::OnWindowRawMouseMove(int dx, int dy)
 	MouseMoveY += dy;
 }
 
-void Engine::OnWindowKeyChar(std::string chars)
+void Engine::OnWindowKeyChar(std::string utf8chars)
 {
 	if (playingAvi)
 		return;
 
+	std::string chars;
+	chars.reserve(utf8chars.size());
+	UTF8Reader reader(utf8chars.data(), utf8chars.size());
+	while (!reader.is_end())
+	{
+		// UE1 expects ISO-8859-1 or something along those lines.
+		unsigned int codepoint = reader.character();
+
+		if (LaunchInfo.IsDeusEx())
+		{
+			if (codepoint == 0xa7) // Map danish key below escape to shift+tilde on a US keyboard layout
+				codepoint = 0x7e;
+		}
+
+		if (codepoint < 256)
+			chars.push_back(codepoint);
+
+		reader.next();
+	}
+
 	if (engine->dxRootWindow && engine->dxRootWindow->OnWindowKeyChar(chars))
+	{
+		ReleaseAllInput();
 		return;
+	}
 
 	Key(chars);
 }
@@ -1847,6 +1927,7 @@ void Engine::OnWindowKeyDown(EInputKey key)
 	{
 		if (debugInput)
 			fprintf(stderr, "[Input] Engine::OnWindowKeyDown(%d): consumed by dxRootWindow (menu/UI), never reaches InputEvent\n", (int)key);
+		ReleaseAllInput();
 		return;
 	}
 
@@ -1866,6 +1947,7 @@ void Engine::OnWindowKeyUp(EInputKey key)
 	{
 		if (debugInput)
 			fprintf(stderr, "[Input] Engine::OnWindowKeyUp(%d): consumed by dxRootWindow (menu/UI), never reaches InputEvent\n", (int)key);
+		ReleaseAllInput();
 		return;
 	}
 
@@ -1902,6 +1984,7 @@ void Engine::OnWindowActivated()
 
 void Engine::OnWindowDeactivated()
 {
+	ReleaseAllInput();
 	//SetPause(true);
 
 	// Nothing here used to actually release relative mouse mode on losing focus - this relied
@@ -1952,15 +2035,26 @@ void Engine::Key(std::string key)
 	if (Frame::RunState != FrameRunState::Running || playingAvi)
 		return;
 
-	if (LaunchInfo.IsDeusEx() && key == "~" && window->GetKeyState(IK_Shift))
-	{
-		// Did they REALLY hack UE1 to do something as lame as this??
-		console->GotoState("Typing", {});
-	}
-
 	for (char c : key)
 	{
 		CallEvent(console, EventName::KeyType, { ExpressionValue::ByteValue(c) });
+	}
+}
+
+void Engine::ReleaseAllInput()
+{
+	for (auto it = activeInputButtons.begin(); it != activeInputButtons.end();)
+	{
+		if (viewport->Actor())
+			viewport->Actor()->SetBool(it->first, false);
+		it = activeInputButtons.erase(it);
+	}
+
+	for (auto it = activeInputAxes.begin(); it != activeInputAxes.end();)
+	{
+		if (viewport->Actor())
+			viewport->Actor()->SetFloat(it->first, 0.0f);
+		it = activeInputAxes.erase(it);
 	}
 }
 
@@ -2214,6 +2308,8 @@ void Engine::GetLevelObject()
 	Level = UObject::Cast<ULevel>(LevelPackage->GetUObject("Level", "MyLevel"));
 	if (!Level)
 		Exception::Throw("Could not find the Level object for" + LevelPackage->GetPackageName().ToString() + "!");
+
+	Level->SetOwner(LevelInfo);
 
 	if (LaunchInfo.IsDeusEx())
 	{

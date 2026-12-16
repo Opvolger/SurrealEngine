@@ -76,10 +76,13 @@ public:
 	void ShowFocusRow();
 	void Sort();
 	void ToggleRowSelection(int rowId);
+	void CheckAutoExpandColumns();
 
 	void DispatchListSelectionChanged();
 
 	void InitWindow() override;
+	void WindowReady() override;
+	void ParentRequestedPreferredSize(bool bWidthSpecified, float& preferredWidth, bool bHeightSpecified, float& preferredHeight) override;
 	void DrawWindow(UGC* gc) override;
 	bool MouseButtonPressed(float pointX, float pointY, EInputKey button, int numClicks) override;
 	bool MouseButtonReleased(float pointX, float pointY, EInputKey button, int numClicks) override;
@@ -87,7 +90,7 @@ public:
 	struct Column
 	{
 		EHAlign align = EHAlign::Left;
-		Color color;
+		std::optional<Color> color;
 		UFont* font = nullptr;
 		std::string title;
 		uint8_t type = 0;
@@ -107,6 +110,7 @@ public:
 	};
 	std::vector<Item> items;
 	int nextRowId = 1;
+	bool itemsChanged = true;
 
 	Color highlightTextColor = { 255,255,255,255 };
 

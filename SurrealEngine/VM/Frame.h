@@ -45,32 +45,32 @@ struct Breakpoint
 	bool Enabled = true;
 };
 
-class LocalVariables
+struct Trace
 {
-public:
-	LocalVariables(UStruct* func);
-	~LocalVariables();
-
-	UStruct* Func = nullptr;
-	void* Data = nullptr;
+	NameString Function;
+	std::function<void(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args)> Callback;
+	bool Enabled = true;
 };
 
 class Frame
 {
 public:
-	static ExpressionValue Call(UFunction* func, UObject* instance, Array<ExpressionValue> args);
+	static ExpressionValue Call(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
 	static std::string GetCallstack();
 	static std::string GetDisassembly(Expression* statement);
 
 	static bool AddBreakpoint(const NameString& cls, const NameString& func, const NameString& state = {}, int statementIndex = 0);
+	static void AddTrace(const NameString& func, std::function<void(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args)> callback);
 
 	static std::function<void()> RunDebugger;
 	static Array<Breakpoint> Breakpoints;
+	static Array<Trace> Traces;
 	static Array<Frame*> Callstack;
 	static FrameRunState RunState;
 	static Frame* StepFrame;
 	static Expression* StepExpression;
 	static std::string ExceptionText;
+	static bool BreakOnError;
 
 	static void Break();
 	static void Resume();
@@ -81,34 +81,46 @@ public:
 
 	static std::unique_ptr<Iterator> CreatedIterator;
 
-	Frame(UObject* instance, UStruct* func);
+	Frame(UObject* instance, UStruct* func, size_t statementIndex, bool isStateFrame);
+	~Frame();
 
 	void SetState(UStruct* func);
-
+	void SetLatentState(LatentRunState state) { LatentState = state; }
 	void GotoLabel(const NameString& label);
 	void Tick();
 
+	UStruct* GetFunc() const { return Func; }
+	void* GetVariables() const { return Variables; }
 	std::string GetName();
+	size_t GetStatementIndex() const { return StatementIndex; }
+	UObject* GetUObject() const { return Object; }
+	LatentRunState GetLatentState() const { return LatentState; }
 
-	LatentRunState LatentState = LatentRunState::Continue;
+private:
+	void InitVariables();
+	void DeinitVariables();
 
-	std::unique_ptr<LocalVariables> Variables;
+	bool IsStateFrame = false;
+	void* Variables = nullptr;
 	UObject* Object = nullptr;
 	UStruct* Func = nullptr;
 	size_t StatementIndex = 0;
+	LatentRunState LatentState = LatentRunState::Continue;
 	Array<std::unique_ptr<Iterator>> Iterators;
 
-private:
 	ExpressionEvalResult Run();
 	void ProcessSwitch(const ExpressionValue& condition);
 
-	static ExpressionValue CallNative(UFunction* func, UObject* instance, Array<ExpressionValue> args);
-	static ExpressionValue CallScript(UFunction* func, UObject* instance, Array<ExpressionValue> args);
-	static void TraceCall(UFunction* func, UObject* instance, const Array<ExpressionValue>& args);
+	static ExpressionEvalResult RunExpr(Expression* expr, UObject* self, UObject* context, void* variables);
+	static ExpressionValue CallNative(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
+	static void TraceCall(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
 
 	struct ActiveCallStackFrame
 	{
 		ActiveCallStackFrame(Frame* frame) { Frame::Callstack.push_back(frame); }
 		~ActiveCallStackFrame() { Frame::Callstack.pop_back(); }
 	};
+
+	Frame(const Frame&) = delete;
+	Frame& operator=(const Frame&) = delete;
 };

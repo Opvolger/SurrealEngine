@@ -110,6 +110,7 @@ public:
 
 	void Key(std::string key);
 	void InputEvent(EInputKey key, EInputType type, int delta = 0);
+	void ReleaseAllInput();
 
 	void OnWindowPaint() override;
 	void OnWindowMouseMove(const Point& pos) override;
@@ -148,26 +149,28 @@ public:
 
 	UFloatProperty* floatprop = nullptr;
 
-	ULevelInfo* EntryLevelInfo = nullptr;
-	ULevel* EntryLevel = nullptr;
-	UGameInfo* EntryGameInfo = nullptr;
-	Package* EntryLevelPackage = nullptr;
-
 	double TotalTime = 0.0;
 
-	ULevelInfo* LevelInfo = nullptr;
+	Package* EntryLevelPackage = nullptr;
+	ULevel* EntryLevel = nullptr;
+	ULevelInfo* EntryLevelInfo = nullptr;
+	UGameInfo* EntryGameInfo = nullptr;
+
+	Package* LevelPackage = nullptr;
 	ULevel* Level = nullptr;
-	Package* LevelPackage;
+	ULevelInfo* LevelInfo = nullptr;
 	UGameInfo* GameInfo = nullptr;
+	UDeusExLevelInfo* DeusExLevelInfo = nullptr;
+
 	UTexture* DefaultTexture = nullptr;
 
 	Package* deusExPackage = nullptr;
-	UDeusExLevelInfo* DeusExLevelInfo = nullptr;
 	struct
 	{
 		UnrealURL URL;
 		ETravelType TravelType = ETravelType::TRAVEL_Absolute;
 		bool TransferItems = false;
+		bool TravelToEntryLevel = false;
 	} ClientTravelInfo;
 
 	// See RemoteConnection.h for what real multiplayer join support this does and doesn't cover yet.
@@ -181,7 +184,7 @@ public:
 
 	GameLaunchInfo LaunchInfo;
 	std::unique_ptr<PackageManager> packages;
-	std::unique_ptr<GameWindow> window; // TODO: Move into UViewport
+	std::unique_ptr<GameWindow> window;
 	std::unique_ptr<RenderSubsystem> render;
 
 	int MouseMoveX = 0;

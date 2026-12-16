@@ -20,12 +20,12 @@ void VisibleFrame::Process(const vec3& location, const mat4& worldToView, const 
 	MirrorFlag = mirrorFlag;
 	PortalDepth = portalDepth;
 
-	SetupSceneFrame(worldToView);
+	SetupSceneFrame(worldToView, portalPlane);
 
 	Clipper.numDrawSpans = 0;
 	Clipper.numSurfs = 0;
 	Clipper.numTris = 0;
-	Clipper.Setup(Frame.Projection * Frame.WorldToView * Frame.ObjectToWorld, portalSpans, portalPlane);
+	Clipper.Setup(Frame.Projection * Frame.WorldToView * Frame.ObjectToWorld, Frame.ObjectToWorld, portalSpans, portalPlane);
 
 	ViewLocation = vec4(location, 1.0f);
 	ViewZone = FindZoneAt(location);
@@ -41,7 +41,7 @@ void VisibleFrame::Process(const vec3& location, const mat4& worldToView, const 
 	ProcessNode(&engine->Level->Model->Nodes[0]);
 }
 
-void VisibleFrame::SetupSceneFrame(const mat4& worldToView)
+void VisibleFrame::SetupSceneFrame(const mat4& worldToView, const vec4& portalPlane)
 {
 	Frame.XB = engine->viewport->ViewportX();
 	Frame.YB = engine->viewport->ViewportY();
@@ -98,6 +98,11 @@ void VisibleFrame::SetupSceneFrame(const mat4& worldToView)
 	float RFX2 = 2.0f * RProjZ / Frame.FX;
 	float RFY2 = 2.0f * RProjZ * Aspect / Frame.FY;
 	Frame.Projection = mat4::frustum(-RProjZ, RProjZ, -Aspect * RProjZ, Aspect * RProjZ, 1.0f, 32768.0f, handedness::left, clipzrange::zero_positive_w);
+
+	// Convert plane
+	vec3 pointOnPlane = (worldToView * vec4(portalPlane.xyz() * -portalPlane.w, 1.0f)).xyz();
+	vec3 planeNormal = mat3(worldToView) * portalPlane.xyz();
+	Frame.PortalClip = vec4(planeNormal, -dot(planeNormal, pointOnPlane));
 }
 
 void VisibleFrame::ProcessNode(BspNode* node)
@@ -262,7 +267,7 @@ void VisibleFrame::ProcessNodeSurface(BspNode* node, bool front)
 			Array<PortalSpan> spans = Clipper.CheckPortal(points, numverts);
 			if (!spans.empty())
 			{
-				for (auto& p : Portals)
+				/*for (auto& p : Portals)
 				{
 					if (!p.WarpZone && !p.SkyZone) // To do: how do we best merge mirrors using the same plane?
 					{
@@ -270,7 +275,7 @@ void VisibleFrame::ProcessNodeSurface(BspNode* node, bool front)
 						p.Spans.insert(p.Spans.end(), spans.begin(), spans.end());
 						return;
 					}
-				}
+				}*/
 
 				VisiblePortal portal;
 				portal.Nodes.push_back(info);
@@ -345,6 +350,40 @@ void VisibleFrame::Draw()
 	DrawOpaqueActors();
 	SortTranslucent();
 	DrawTranslucent();
+	// DrawPortalClipSpans(); // For debugging where portals got clipped
+}
+
+void VisibleFrame::DrawPortalClipSpans()
+{
+	SceneNode frame;
+	frame.XB = 0;
+	frame.YB = 0;
+	frame.X = engine->viewport->ViewportWidth();
+	frame.Y = engine->viewport->ViewportHeight();
+	frame.FX = (float)engine->viewport->ViewportWidth();
+	frame.FY = (float)engine->viewport->ViewportHeight();
+	frame.FX2 = frame.FX * 0.5f;
+	frame.FY2 = frame.FY * 0.5f;
+	frame.ObjectToWorld = mat4::identity();
+	frame.WorldToView = mat4::identity();
+	frame.FovAngle = engine->CameraFovAngle;
+	float Aspect = frame.FY / frame.FX;
+	float RProjZ = (float)std::tan(radians(frame.FovAngle) * 0.5f);
+	float RFX2 = 2.0f * RProjZ / frame.FX;
+	float RFY2 = 2.0f * RProjZ * Aspect / frame.FY;
+	frame.Projection = mat4::frustum(-RProjZ, RProjZ, -Aspect * RProjZ, Aspect * RProjZ, 1.0f, 32768.0f, handedness::left, clipzrange::zero_positive_w);
+	float sx = BspClipper::ViewportWidth * 2.0f / frame.FX;
+	float sy = BspClipper::ViewportHeight * 4.0f / frame.FY * Aspect;
+	Device->SetSceneNode(&frame);
+	for (VisiblePortal& portal : Portals)
+	{
+		for (const PortalSpan& span : portal.Spans)
+		{
+			Device->Draw2DLine(vec4(1.0f), 0,
+				vec3(span.x0 * sx, frame.FY - span.y * sy, 1.0f),
+				vec3(span.x1 * sx, frame.FY - span.y * sy, 1.0f));
+		}
+	}
 }
 
 void VisibleFrame::DrawCoronas()
@@ -381,10 +420,18 @@ void VisibleFrame::DrawTranslucent()
 
 void VisibleFrame::DrawPortals()
 {
+	Device->SetSceneNode(&Frame);
+
+	// Draw the portals
 	for (VisiblePortal& portal : Portals)
 	{
+		// Draw the visible part of the portal surface into the stencil buffer and clear the depth values for it
+		portal.DrawStencil(this, StencilPolygonType::Increment);
+		Device->SetStencilRef(PortalDepth + 1);
+		portal.DrawStencil(this, StencilPolygonType::DepthClear);
+
 		// BspClipper requires the visible spans list to be sorted
-		std::sort(portal.Spans.begin(), portal.Spans.end(), [](const PortalSpan& a, const PortalSpan& b) { return a.y != b.y ? a.y < b.y: a.x0 < b.x0; });
+		std::sort(portal.Spans.begin(), portal.Spans.end(), [](const PortalSpan& a, const PortalSpan& b) { return a.y != b.y ? a.y < b.y : a.x0 < b.x0; });
 
 		if (portal.SkyZone)
 		{
@@ -398,7 +445,6 @@ void VisibleFrame::DrawPortals()
 			skyframe.Process(portal.SkyZone->Location(), skyToView, ViewRotation * Coords::Rotation(portal.SkyZone->Rotation()), MirrorFlag, PortalDepth + 1, portal.Spans);
 			Device->SetSceneNode(&skyframe.Frame);
 			skyframe.Draw();
-			Device->ClearZ();
 		}
 		else if (portal.WarpZone)
 		{
@@ -421,36 +467,39 @@ void VisibleFrame::DrawPortals()
 			portalframe.Process(newLocation, worldToView, rotation, MirrorFlag, PortalDepth + 1, portal.Spans, portalPlane);
 			Device->SetSceneNode(&portalframe.Frame);
 			portalframe.Draw();
-			Device->ClearZ();
 		}
 		else // Mirror
 		{
 			UModel* model = engine->Level->Model;
 			const BspSurface& surface = model->Surfaces[portal.Nodes.front().Node->Surf];
 			vec3 v = model->Points[surface.pBase];
-			vec3 n = model->Vectors[surface.vNormal];
+			vec3 n = normalize(model->Vectors[surface.vNormal]);
+
+			vec4 mirrorPlane(n, -dot(v, n));
+			vec3 mirrorOffset = mirrorPlane.xyz() * mirrorPlane.w;
 			mat4 mirrorRotation = mat4::mirror(n);
-			mat4 mirrorToView = Frame.WorldToView * mat4::translate(v) * mirrorRotation * mat4::translate(-v);
+			mat4 mirrorToView = Frame.WorldToView * mat4::translate(-mirrorOffset) * mirrorRotation * mat4::translate(mirrorOffset);
+
+			float distanceToPlane = dot(mirrorPlane, ViewLocation);
+			vec3 mirrorViewLocation = ViewLocation.xyz() - 2.0f * distanceToPlane * n;
 
 			VisibleFrame mirrorframe;
-			mirrorframe.Process(ViewLocation.xyz(), mirrorToView, ViewRotation * Coords::FromMatrix(mirrorRotation).Inverse(), !MirrorFlag, PortalDepth + 1, portal.Spans);
+			mirrorframe.Process(mirrorViewLocation, mirrorToView, ViewRotation * Coords::FromMatrix(mirrorRotation).Inverse(), !MirrorFlag, PortalDepth + 1, portal.Spans, mirrorPlane);
 			Device->SetSceneNode(&mirrorframe.Frame);
 			mirrorframe.Draw();
-			Device->ClearZ();
 		}
+
+		// Seal the portal with depth values and remove it from the stencil buffer
+		Device->SetSceneNode(&Frame);
+		portal.DrawStencil(this, StencilPolygonType::Decrement);
+		Device->SetStencilRef(PortalDepth);
 	}
 
-	// Seal the portals
-	Device->SetSceneNode(&Frame);
+	// Draw any portal surface textures on top
 	for (VisiblePortal& portal : Portals)
 	{
 		for (const auto& info : portal.Nodes)
 		{
-			VisibleNode visnode(info);
-			visnode.PolyFlags |= PF_Occlude | PF_Invisible;
-			visnode.Front = true;
-			visnode.Draw(this);
-
 			if (info.PolyFlags & PF_NoOcclude)
 			{
 				if ((info.PolyFlags & (PF_Translucent | PF_Modulated)) == 0)

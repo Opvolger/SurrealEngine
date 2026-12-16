@@ -14,6 +14,7 @@ std::string FileResource::readAllText(const std::string& filename)
 				mat4 objectToProjection;
 				mat4 objectToView;
 				vec4 nearClip;
+				vec4 portalClip;
 				uint uHitIndex;
 				uint padding1, padding2, padding3;
 			};
@@ -40,6 +41,7 @@ std::string FileResource::readAllText(const std::string& filename)
 			{
 				gl_Position = objectToProjection * vec4(aPosition, 1.0);
 				gl_ClipDistance[0] = dot(nearClip, objectToView * vec4(aPosition, 1.0));
+				gl_ClipDistance[1] = dot(portalClip, objectToView * vec4(aPosition, 1.0));
 				flags = aFlags;
 				texCoord = aTexCoord;
 				texCoord2 = aTexCoord2;
@@ -116,6 +118,9 @@ std::string FileResource::readAllText(const std::string& filename)
 					outColor.rgb = fogcolor.rgb + outColor.rgb * (1.0 - fogcolor.a);
 				}
 
+				#if defined(DEPTHCLEAR)
+				gl_FragDepth = 1000000.0;
+				#endif
 				#if defined(ALPHATEST)
 				if (outColor.a < 0.5) discard;
 				#endif

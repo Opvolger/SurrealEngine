@@ -235,17 +235,14 @@ void NActor::DemoPlaySound(UObject* Self, UObject* Sound, std::optional<uint8_t>
 	USound* s = UObject::Cast<USound>(Sound);
 	if (s)
 	{
-		int slot = Slot ? *Slot : SLOT_Misc;
-		int id = ((((int)(ptrdiff_t)SelfActor) & 0xffffff) << 4) + (slot << 1);
-		if (bNoOverride && *bNoOverride) id |= 1;
-
+		int id = engine->audiodev->CreateSoundId(SelfActor, Slot ? (ESoundSlot)*Slot : SLOT_Misc, bNoOverride && *bNoOverride);
 		if (engine->LaunchInfo.IsKlingonHonorGuard())
 		{
-			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->SoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->SoundRadius(), Pitch ? *Pitch : 1.0f);
 		}
 		else
 		{
-			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f);
 		}
 	}
 }
@@ -277,7 +274,7 @@ void NActor::FinishInterpolation(UObject* Self)
 {
 	UActor* SelfActor = UObject::Cast<UActor>(Self);
 	if (Self->StateFrame)
-		Self->StateFrame->LatentState = LatentRunState::FinishInterpolation;
+		Self->StateFrame->SetLatentState(LatentRunState::FinishInterpolation);
 }
 
 void NActor::GetAnimGroup(UObject* Self, const NameString& Sequence, NameString& ReturnValue)
@@ -543,16 +540,14 @@ void NActor::PlayOwnedSound(UObject* Self, UObject* Sound, std::optional<uint8_t
 	USound* s = UObject::Cast<USound>(Sound);
 	if (s)
 	{
-		int slot = Slot ? *Slot : SLOT_Misc;
-		int id = ((((int)(ptrdiff_t)SelfActor) & 0xffffff) << 4) + (slot << 1);
-		if (bNoOverride && *bNoOverride) id |= 1;
+		int id = engine->audiodev->CreateSoundId(SelfActor, Slot ? (ESoundSlot)*Slot : SLOT_Misc, bNoOverride && *bNoOverride);
 		if (engine->LaunchInfo.IsKlingonHonorGuard())
 		{
-			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->SoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->SoundRadius(), Pitch ? *Pitch : 1.0f);
 		}
 		else
 		{
-			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f);
 		}
 	}
 }
@@ -563,16 +558,14 @@ void NActor::PlaySound(UObject* Self, UObject* Sound, std::optional<uint8_t> Slo
 	USound* s = UObject::Cast<USound>(Sound);
 	if (s)
 	{
-		int slot = Slot ? *Slot : SLOT_Misc;
-		int id = ((((int)(ptrdiff_t)SelfActor) & 0xffffff) << 4) + (slot << 1);
-		if (bNoOverride && *bNoOverride) id |= 1;
+		int id = engine->audiodev->CreateSoundId(SelfActor, Slot ? (ESoundSlot)*Slot : SLOT_Misc, bNoOverride && *bNoOverride);
 		if (engine->LaunchInfo.IsKlingonHonorGuard())
 		{
-			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->SoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->SoundRadius(), Pitch ? *Pitch : 1.0f);
 		}
 		else
 		{
-			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+			engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f);
 		}
 	}
 }
@@ -583,10 +576,8 @@ void NActor::PlaySound_Deus(UObject* Self, UObject* Sound, std::optional<uint8_t
 	USound* s = UObject::Cast<USound>(Sound);
 	if (s)
 	{
-		int slot = Slot ? *Slot : SLOT_Misc;
-		int id = ((((int)(ptrdiff_t)SelfActor) & 0xffffff) << 4) + (slot << 1);
-		if (bNoOverride && *bNoOverride) id |= 1;
-		engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f, slot == SLOT_Talk);
+		int id = engine->audiodev->CreateSoundId(SelfActor, Slot ? (ESoundSlot)*Slot : SLOT_Misc, bNoOverride && *bNoOverride);
+		engine->audiodev->PlaySound(SelfActor, id, s, SelfActor->Location(), Volume ? *Volume : SelfActor->TransientSoundVolume(), Radius ? (*Radius) : SelfActor->TransientSoundRadius(), Pitch ? *Pitch : 1.0f);
 		ReturnValue = id;
 	}
 	else
@@ -668,7 +659,7 @@ void NActor::Sleep(UObject* Self, float Seconds)
 	UActor* SelfActor = UObject::Cast<UActor>(Self);
 	SelfActor->SleepTimeLeft = Seconds;
 	if (Self->StateFrame)
-		Self->StateFrame->LatentState = LatentRunState::Sleep;
+		Self->StateFrame->SetLatentState(LatentRunState::Sleep);
 }
 
 void NActor::Spawn(UObject* Self, UObject* SpawnClass, std::optional<UObject*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation, UObject*& ReturnValue)
@@ -824,7 +815,7 @@ void NActor::AIClearEventCallback(UObject* Self, const NameString& eventName)
 void NActor::AIEndEvent(UObject* Self, const NameString& eventName, uint8_t eventType)
 {
 	UActor* actor = UObject::Cast<UActor>(Self);
-	actor->AIEndEvent(eventName, eventType);
+	actor->AIEndEvent(eventName, (EAIEventType)eventType);
 }
 
 void NActor::AIGetLightLevel(UObject* Self, const vec3& Location, float& ReturnValue)
@@ -836,18 +827,19 @@ void NActor::AIGetLightLevel(UObject* Self, const vec3& Location, float& ReturnV
 void NActor::AISendEvent(UObject* Self, const NameString& eventName, uint8_t eventType, std::optional<float> Value, std::optional<float> Radius)
 {
 	UActor* actor = UObject::Cast<UActor>(Self);
-	actor->AISendEvent(eventName, eventType, Value, Radius);
+	actor->AISendEvent(eventName, (EAIEventType)eventType, Value, Radius);
 }
 
 void NActor::AISetEventCallback(UObject* Self, const NameString& eventName, const NameString& callback, std::optional<NameString> scoreCallback, std::optional<bool> bCheckVisibility, std::optional<bool> bCheckDir, std::optional<bool> bCheckCylinder, std::optional<bool> bCheckLOS)
 {
-	LogUnimplemented("Actor.AISetEventCallback");
+	UActor* actor = UObject::Cast<UActor>(Self);
+	actor->AISetEventCallback(eventName, callback, scoreCallback, bCheckVisibility, bCheckDir, bCheckCylinder, bCheckLOS);
 }
 
 void NActor::AIStartEvent(UObject* Self, const NameString& eventName, uint8_t eventType, std::optional<float> Value, std::optional<float> Radius)
 {
 	UActor* actor = UObject::Cast<UActor>(Self);
-	actor->AIStartEvent(eventName, eventType, Value, Radius);
+	actor->AIStartEvent(eventName, (EAIEventType)eventType, Value, Radius);
 }
 
 void NActor::AIVisibility(UObject* Self, std::optional<bool> bIncludeVelocity, float& ReturnValue)
@@ -1001,19 +993,17 @@ void NActor::RandomBiasedRotation(
 
 void NActor::SetInstantMusicVolume(UObject* Self, uint8_t newMusicVolume)
 {
-	// Deus Ex
-	engine->audiodev->GetDevice()->SetMusicVolume(static_cast<float>(newMusicVolume) / 255.f);
+	engine->audiodev->SetInstantMusicVolume(newMusicVolume);
 }
 
 void NActor::SetInstantSoundVolume(UObject* Self, uint8_t newSoundVolume)
 {
-	// Deus Ex
-	engine->audiodev->GetDevice()->SetSoundVolume(static_cast<float>(newSoundVolume) / 255.f);
+	engine->audiodev->SetInstantSoundVolume(newSoundVolume);
 }
 
 void NActor::SetInstantSpeechVolume(UObject* Self, uint8_t newSpeechVolume)
 {
-	LogUnimplemented("Actor.SetInstantSpeechVolume");
+	engine->audiodev->SetInstantSpeechVolume(newSpeechVolume);
 }
 
 void NActor::StopSound_Deus(UObject* Self, int Id)

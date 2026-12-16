@@ -130,7 +130,7 @@ public:
 	// called while the actor's Role is below authority (ServerMove, ServerReStartPlayer, ...) - it is
 	// encoded as an actor-channel RPC bunch and sent to the server, and true is returned: the caller
 	// must then NOT run the function locally (the server runs it). Anything else returns false.
-	bool TrySendRPC(UObject* instance, UFunction* function, const Array<ExpressionValue>& args);
+	bool TrySendRPC(UObject* instance, UFunction* function, const ArrayView<ExpressionValue>& args);
 
 	// A short, human-readable line describing what this connection is currently doing
 	// ("Connecting to host:port...", "Downloading X.utx: 42% (1.2/4.9 MB)", "Loading map X...") -

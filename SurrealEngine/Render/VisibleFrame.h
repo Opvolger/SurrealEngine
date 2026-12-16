@@ -35,7 +35,7 @@ public:
 	Array<VisiblePortal> Portals;
 
 private:
-	void SetupSceneFrame(const mat4& worldToView);
+	void SetupSceneFrame(const mat4& worldToView, const vec4& portalPlane);
 	void ProcessNode(BspNode* node);
 	void ProcessNodeSurface(BspNode* node, bool front);
 	void SortTranslucent();
@@ -44,6 +44,7 @@ private:
 	void DrawOpaqueActors();
 	void DrawTranslucent();
 	void DrawPortals();
+	void DrawPortalClipSpans();
 
 	int FindZoneAt(const vec3& location);
 	int FindZoneAt(const vec4& location, BspNode* node, BspNode* nodes);

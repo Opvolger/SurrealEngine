@@ -26,16 +26,19 @@ public:
 	BspClipper();
 	~BspClipper();
 
-	void Setup(const mat4& world_to_projection, const Array<PortalSpan>& portalSpans, const vec4& portalPlane);
+	void Setup(const mat4& vertex_to_projection, const mat4& vertex_to_portal_plane, const Array<PortalSpan>& portalSpans, const vec4& portalPlane);
 
 	bool CheckSurface(const vec3* vertices, uint32_t count, bool solid);
 	bool IsAABBVisible(const BBox& bbox);
 
 	Array<PortalSpan> CheckPortal(const vec3* vertices, uint32_t count);
 
-	int numDrawSpans;
-	int numSurfs;
-	int numTris;
+	int numDrawSpans = 0;
+	int numSurfs = 0;
+	int numTris = 0;
+
+	static constexpr int ViewportWidth = 2048;
+	static constexpr int ViewportHeight = 1080;
 
 private:
 	bool IsVisible(int16_t y, int16_t x0, int16_t x1);
@@ -58,7 +61,8 @@ private:
 
 	Array<Array<ClipSpan>> Viewport;
 	FrustumPlanes FrustumClip;
-	mat4 WorldToProjection;
+	mat4 VertexToProjection;
+	mat4 VertexToPortalPlane;
 	vec4 PortalPlane = vec4(0.0f);
 
 	Array<PortalSpan> VisibleSpans;
@@ -67,7 +71,4 @@ private:
 	enum { max_additional_vertices = 16 };
 	float weightsbuffer[max_additional_vertices * 3 * 2];
 	float* weights = nullptr;
-
-	const int ViewportWidth = 2048;
-	const int ViewportHeight = 1080;
 };

@@ -28,6 +28,11 @@ void UBoolProperty::SaveValue(void* data, PackageStreamWriter* stream)
 {
 }
 
+void UBoolProperty::SaveStructMemberValue(void* data, PackageStreamWriter* stream)
+{
+	stream->WriteUInt8(GetBool(data) ? 1 : 0);
+}
+
 size_t UBoolProperty::ElementAlignment()
 {
 	return alignof(uint32_t);
@@ -99,12 +104,12 @@ void UBoolProperty::SetValueFromString(void* data, const std::string& valueStrin
 	SetBool(data, value);
 }
 
+std::string UBoolProperty::GetValueAsString(const void* data)
+{
+	return GetBool(data) ? "True" : "False";
+}
+
 bool UBoolProperty::IsDefaultValue(void* val)
 {
 	return GetBool(val) == false;
-}
-
-std::string UBoolProperty::PrintValue(const void* data)
-{
-	return GetBool(data) ? "True" : "False";
 }

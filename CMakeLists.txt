@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.15)
 
+# This must be set before the first project() call to work
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+	set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version" FORCE)
+endif()
+
 project(SurrealEngine)
 
 add_subdirectory(Thirdparty/openmpt)
@@ -84,6 +89,7 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Utils/CrashReporter.cpp
 	SurrealEngine/Utils/CrashReporter.h
 	SurrealEngine/Utils/AlignedAlloc.h
+	SurrealEngine/Utils/MemoryArena.h
 	SurrealEngine/Commandlet/Commandlet.cpp
 	SurrealEngine/Commandlet/Commandlet.h
 	SurrealEngine/Commandlet/Native/NativeCommandlet.cpp
@@ -106,6 +112,8 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Commandlet/CompilerCommandlet.h
 	SurrealEngine/Commandlet/Debug/CollisionCommandlet.cpp
 	SurrealEngine/Commandlet/Debug/CollisionCommandlet.h
+	SurrealEngine/Commandlet/VM/TraceCommandlet.cpp
+	SurrealEngine/Commandlet/VM/TraceCommandlet.h
 	SurrealEngine/Commandlet/VM/BreakpointCommandlet.cpp
 	SurrealEngine/Commandlet/VM/BreakpointCommandlet.h
 	SurrealEngine/Commandlet/VM/CallstackCommandlet.cpp
@@ -165,10 +173,36 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/VM/ExpressionVisitor.h
 	SurrealEngine/VM/Iterator.cpp
 	SurrealEngine/VM/Iterator.h
-	SurrealEngine/Audio/AudioSource.h
-	SurrealEngine/Audio/AudioSource.cpp
 	SurrealEngine/Audio/AudioDevice.cpp
 	SurrealEngine/Audio/AudioDevice.h
+	SurrealEngine/Audio/AudioSource.cpp
+	SurrealEngine/Audio/AudioSource.h
+	SurrealEngine/Audio/NullAudio/NullAudioDevice.cpp
+	SurrealEngine/Audio/NullAudio/NullAudioDevice.h
+	SurrealEngine/Audio/NullAudio/NullAudioSource.cpp
+	SurrealEngine/Audio/NullAudio/NullAudioSource.h
+	SurrealEngine/Audio/AudioPlayer/AudioPlayerDevice.cpp
+	SurrealEngine/Audio/AudioPlayer/AudioPlayerDevice.h
+	SurrealEngine/Audio/AudioPlayer/AudioPlayer.cpp
+	SurrealEngine/Audio/AudioPlayer/AudioPlayer.h
+	SurrealEngine/Audio/AudioPlayer/WindowsAudioPlayer.cpp
+	SurrealEngine/Audio/AudioPlayer/WindowsAudioPlayer.h
+	SurrealEngine/Audio/AudioPlayer/AlsaAudioPlayer.cpp
+	SurrealEngine/Audio/AudioPlayer/AlsaAudioPlayer.h
+	SurrealEngine/Audio/AudioPlayer/AudioMixer.cpp
+	SurrealEngine/Audio/AudioPlayer/AudioMixer.h
+	SurrealEngine/Audio/AudioPlayer/AudioMixerImpl.cpp
+	SurrealEngine/Audio/AudioPlayer/AudioMixerImpl.h
+	SurrealEngine/Audio/AudioPlayer/AudioMixerSource.cpp
+	SurrealEngine/Audio/AudioPlayer/AudioMixerSource.h
+	SurrealEngine/Audio/AudioPlayer/AudioSound.cpp
+	SurrealEngine/Audio/AudioPlayer/AudioSound.h
+	SurrealEngine/Audio/AudioPlayer/ActiveSound.h
+	SurrealEngine/Audio/OpenAL/OpenALAudioDevice.cpp
+	SurrealEngine/Audio/OpenAL/OpenALAudioDevice.h
+	SurrealEngine/Audio/OpenAL/ALSoundSource.cpp
+	SurrealEngine/Audio/OpenAL/ALSoundSource.h
+	SurrealEngine/Audio/OpenAL/RingQueue.h
 	SurrealEngine/Video/VideoPlayer.cpp
 	SurrealEngine/Video/VideoPlayer.h
 	SurrealEngine/Video/AVIFileReader.h
@@ -727,6 +761,7 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Packages/Extension/Windows/TabGroup/URadioBoxWindow.h
 	SurrealEngine/Packages/Extension/Windows/TabGroup/URootWindow.cpp
 	SurrealEngine/Packages/Extension/Windows/TabGroup/URootWindow.h
+	SurrealEngine/Packages/Extension/Windows/TabGroup/UTabGroupWindow.cpp
 	SurrealEngine/Packages/Extension/Windows/TabGroup/UTabGroupWindow.h
 	SurrealEngine/Packages/Extension/Windows/Text/UButtonWindow.cpp
 	SurrealEngine/Packages/Extension/Windows/Text/UButtonWindow.h
@@ -803,6 +838,8 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/UI/Editor/Editor2DViewport.h
 	SurrealEngine/UI/Editor/Editor3DViewport.cpp
 	SurrealEngine/UI/Editor/Editor3DViewport.h
+	SurrealEngine/UI/Launcher/AudioSettingsPage.cpp
+	SurrealEngine/UI/Launcher/AudioSettingsPage.h
 	SurrealEngine/UI/Launcher/LauncherBanner.cpp
 	SurrealEngine/UI/Launcher/LauncherBanner.h
 	SurrealEngine/UI/Launcher/LauncherButtonbar.cpp
@@ -1126,9 +1163,9 @@ elseif(APPLE)
 	add_definitions(-DUNIX -D_UNIX)
 	add_link_options(-pthread)
 elseif(HAIKU)
-	set(SURREALCOMMON_SOURCES ${SURREALCOMMON_SOURCES} ${SURREALCOMMON_UNIX_SOURCES})
+	set(SURREALCOMMON_SOURCES ${SURREALCOMMON_SOURCES})
+	set(SURREALCOMMON_LIBS ${SURREALCOMMON_LIBS} ${SURREALCOMMON_UNIX_LIBS} ${CMAKE_DL_LIBS} -lbe -lnetwork)
 	set(THIRDPARTY_SOURCES ${THIRDPARTY_SOURCES} ${THIRDPARTY_UNIX_SOURCES})
-	set(SURREALCOMMON_LIBS ${SURREALCOMMON_LIBS} ${CMAKE_DL_LIBS} OpenAL::OpenAL -lnetwork)
 	add_definitions(-DUNIX -D_UNIX)
 	add_link_options(-pthread)
 else()
@@ -1228,7 +1265,9 @@ add_executable(zipdir ${ZIPDIR_SOURCES})
 set_target_properties(zipdir PROPERTIES CXX_STANDARD 20)
 set_target_properties(zipdir PROPERTIES C_STANDARD 17)
 if (APPLE)
-target_link_libraries(zipdir "-framework CoreFoundation")
+	target_link_libraries(zipdir "-framework CoreFoundation")
+elseif(HAIKU)
+	target_link_libraries(zipdir "-lbe")
 endif()
 
 add_zip(SurrealEngine.pk3 ${CMAKE_CURRENT_SOURCE_DIR}/Resources)

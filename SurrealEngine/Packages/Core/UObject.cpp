@@ -2,6 +2,7 @@
 #include "Precomp.h"
 #include "UObject.h"
 #include "UClass.h"
+#include "Packages/Engine/Actors/UActor.h"
 #include "Properties/UProperty.h"
 #include "Properties/UBoolProperty.h"
 #include "Package/Package.h"
@@ -79,17 +80,15 @@ void UObject::Load(ObjectStream* stream)
 				int index = func->Code->FindStatementIndex(offset);
 				if (index != -1)
 				{
-					StateFrame = std::make_shared<Frame>(this, nullptr);
-					StateFrame->SetState(func);
-					StateFrame->StatementIndex = index;
+					StateFrame = std::make_shared<Frame>(this, func, index, true);
 					if (latentAction >= 0 && (size_t)latentAction < NativeFunctions::LatentActionByIndex.size())
 					{
-						StateFrame->LatentState = NativeFunctions::LatentActionByIndex[latentAction];
+						StateFrame->SetLatentState(NativeFunctions::LatentActionByIndex[latentAction]);
 					}
 					else
 					{
 						LogMessage("UObject::Load encountered out of bounds latent action index");
-						StateFrame->LatentState = LatentRunState::Continue;
+						StateFrame->SetLatentState(LatentRunState::Continue);
 					}
 				}
 				else
@@ -100,9 +99,8 @@ void UObject::Load(ObjectStream* stream)
 			else
 			{
 				state->LoadNow();
-				StateFrame = std::make_shared<Frame>(this, nullptr);
-				StateFrame->SetState(state);
-				StateFrame->LatentState = LatentRunState::Stop;
+				StateFrame = std::make_shared<Frame>(this, state, 0, true);
+				StateFrame->SetLatentState(LatentRunState::Stop);
 			}
 		}
 		else if (state)
@@ -148,8 +146,8 @@ void UObject::Save(PackageStreamWriter* stream)
 		// func and state: in this engine's VM, a StateFrame can only ever be suspended in
 		// state code, so func (raw StateFrame->Func) and state (StateFrame->Func cast to
 		// UState) always point at the same object here.
-		UStruct* func = StateFrame ? StateFrame->Func : nullptr;
-		UState* state = StateFrame ? UObject::TryCast<UState>(StateFrame->Func) : nullptr;
+		UStruct* func = StateFrame ? StateFrame->GetFunc() : nullptr;
+		UState* state = StateFrame ? UObject::TryCast<UState>(StateFrame->GetFunc()) : nullptr;
 		int32_t latentAction = 0;
 		int offset = -1;
 
@@ -167,12 +165,12 @@ void UObject::Save(PackageStreamWriter* stream)
 		// whatever it was - and defaults to Continue, never Stop. Func must be checked, or this
 		// dereferences null; Func->Code can likewise be null for a state with no bytecode. Both
 		// cases write a null func below, which is what Load needs to restore the actor dormant.
-		if (StateFrame && StateFrame->Func && StateFrame->LatentState != LatentRunState::Stop)
+		if (StateFrame && StateFrame->GetFunc() && StateFrame->GetLatentState() != LatentRunState::Stop)
 		{
-			auto it = NativeFunctions::IndexForLatentAction.find(StateFrame->LatentState);
+			auto it = NativeFunctions::IndexForLatentAction.find(StateFrame->GetLatentState());
 			latentAction = (it != NativeFunctions::IndexForLatentAction.end()) ? it->second : 0;
-			if (StateFrame->Func->Code)
-				offset = StateFrame->Func->Code->FindOffset((int)StateFrame->StatementIndex);
+			if (StateFrame->GetFunc()->Code)
+				offset = StateFrame->GetFunc()->Code->FindOffset((int)StateFrame->GetStatementIndex());
 		}
 
 		stream->WriteObject(func);
@@ -242,7 +240,7 @@ bool UObject::HasProperty(const NameString& name) const
 std::string UObject::GetPropertyAsString(const NameString& propName) const
 {
 	UProperty* prop = GetMemberProperty(propName);
-	return prop->PrintValue(PropertyData.Ptr(prop));
+	return prop->GetValueAsString(PropertyData.Ptr(prop));
 }
 
 void UObject::SetPropertyFromString(const NameString& name, const std::string& value)
@@ -398,9 +396,9 @@ bool UObject::IsEventEnabled(EventName name) const
 	if (nameIndex < 64) // Probe event
 	{
 		bool foundProbe = false;
-		if (StateFrame && StateFrame->Func)
+		if (StateFrame && StateFrame->GetFunc())
 		{
-			UState* state = static_cast<UState*>(StateFrame->Func);
+			UState* state = static_cast<UState*>(StateFrame->GetFunc());
 
 			// Probe is in the ignore list ('ignores' keyword in unrealscript)
 			if ((state->IgnoreMask & (1ULL << nameIndex)) == 0)
@@ -435,22 +433,6 @@ bool UObject::IsEventDisabled(EventName name) const
 	NameString stateName = GetStateName();
 	auto it = DisabledEvents.find(stateName);
 	return it != DisabledEvents.end() && it->second.find(ToNameString(name)) != it->second.end();
-}
-
-std::string UObject::PrintProperties()
-{
-	std::string result;
-
-	for (UProperty* prop : PropertyData.Class->Properties)
-	{
-		result += prop->Name.ToString();
-		result += " = ";
-		void* ptr = PropertyData.Ptr(prop);
-		result += prop->PrintValue(ptr);
-		result += "\n";
-	}
-
-	return result;
 }
 
 Array<UProperty*> UObject::GetAllProperties()
@@ -493,7 +475,7 @@ Array<UProperty*> UObject::GetAllTravelProperties()
 
 NameString UObject::GetStateName() const
 {
-	return StateFrame && StateFrame->Func ? StateFrame->Func->Name : NameString();
+	return StateFrame && StateFrame->GetFunc() ? StateFrame->GetFunc()->Name : NameString();
 }
 
 void UObject::GotoState(NameString stateName, const NameString& labelName)
@@ -532,9 +514,9 @@ void UObject::GotoState(NameString stateName, const NameString& labelName)
 	}
 
 	if (!StateFrame)
-		StateFrame = std::make_shared<Frame>(this, nullptr);
+		StateFrame = std::make_shared<Frame>(this, nullptr, 0, true);
 
-	UState* oldState = (UState*)StateFrame->Func;
+	UState* oldState = (UState*)StateFrame->GetFunc();
 
 	if (oldState && oldState != newState)
 		CallEvent(this, EventName::EndState);
@@ -553,7 +535,17 @@ void UObject::GotoState(NameString stateName, const NameString& labelName)
 	}
 
 	if (newState && oldState != newState)
+	{
+		DisabledEvents.clear();
+
+		if (auto actor = UObject::TryCast<UActor>(this))
+		{
+			// AugLight doesn't seem to call AIStopEvent when switching from active to inactive state
+			actor->AI.Events.clear();
+		}
+
 		CallEvent(this, EventName::BeginState);
+	}
 }
 
 GCAllocation* UObject::Mark(GCAllocation* marklist)
@@ -565,6 +557,11 @@ GCAllocation* UObject::Mark(GCAllocation* marklist)
 			marklist = prop->MarkProperty(marklist, PropertyData.Ptr(prop));
 	}
 	return marklist;
+}
+
+void UObject::CriticalDelete()
+{
+	// We don't have to do anything here. In DX it most likely deleted the GC allocated object right away, but we don't have that strict memory requirements.
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -768,7 +765,7 @@ ScriptArray::ScriptArray(UProperty* type) : Type(type)
 {
 }
 
-ScriptArray::ScriptArray(const ScriptArray& other)
+ScriptArray::ScriptArray(const ScriptArray& other) : Type(other.Type)
 {
 	Reserve(other.Size);
 	try
@@ -788,7 +785,7 @@ ScriptArray::ScriptArray(const ScriptArray& other)
 	}
 }
 
-ScriptArray::ScriptArray(ScriptArray&& other)
+ScriptArray::ScriptArray(ScriptArray&& other) : Type(other.Type)
 {
 	Data = other.Data;
 	Size = other.Size;
@@ -796,6 +793,7 @@ ScriptArray::ScriptArray(ScriptArray&& other)
 	other.Data = nullptr;
 	other.Size = 0;
 	other.Capacity = 0;
+	other.Type = nullptr;
 }
 
 ScriptArray::~ScriptArray()
@@ -822,9 +820,11 @@ ScriptArray& ScriptArray::operator=(ScriptArray&& other) noexcept
 		Data = other.Data;
 		Size = other.Size;
 		Capacity = other.Capacity;
+		Type = other.Type;
 		other.Data = nullptr;
 		other.Size = 0;
 		other.Capacity = 0;
+		other.Type = nullptr;
 	}
 	return *this;
 }

@@ -59,12 +59,19 @@ void UGC::DrawText(float DestX, float DestY, float destWidth, float destHeight, 
 		}
 		else if (valign == EVAlign::Center || valign == EVAlign::Full)
 		{
-			Sizef extents = DrawText(font, x, y, destWidth, textStr, TextColor(), polyflags, true);
+			Sizef extents = DrawText(font, 0, 0, destWidth, textStr, TextColor(), polyflags, true);
 			DrawText(font, x, y + (destHeight - extents.height) * 0.5f, destWidth, textStr, TextColor(), polyflags);
+			/*
+			Rectf dest = ScaleRect(Rectf::xywh(x, y + (destHeight - extents.height) * 0.5f, destWidth, extents.height));
+			engine->render->Draw2DLine(vec4(1.0f), 0, vec3(dest.left, dest.top, 1.0f), vec3(dest.right, dest.top, 1.0f), false);
+			engine->render->Draw2DLine(vec4(1.0f), 0, vec3(dest.left, dest.bottom, 1.0f), vec3(dest.right, dest.bottom, 1.0f), false);
+			engine->render->Draw2DLine(vec4(1.0f), 0, vec3(dest.left, dest.top, 1.0f), vec3(dest.left, dest.bottom, 1.0f), false);
+			engine->render->Draw2DLine(vec4(1.0f), 0, vec3(dest.right, dest.top, 1.0f), vec3(dest.right, dest.bottom, 1.0f), false);
+			*/
 		}
 		else if (valign == EVAlign::Bottom)
 		{
-			Sizef extents = DrawText(font, x, y, destWidth, textStr, TextColor(), polyflags, true);
+			Sizef extents = DrawText(font, 0, 0, destWidth, textStr, TextColor(), polyflags, true);
 			DrawText(font, x, y + destHeight - extents.height, destWidth, textStr, TextColor(), polyflags);
 		}
 	}
@@ -84,8 +91,8 @@ void UGC::DrawBorders(float DestX, float DestY, float destWidth, float destHeigh
 	UTexture* tl = UObject::Cast<UTexture>(borders[0]);
 	UTexture* tr = UObject::Cast<UTexture>(borders[1]);
 	UTexture* bl = UObject::Cast<UTexture>(borders[2]);
-	UTexture* left = UObject::Cast<UTexture>(borders[4]);
 	UTexture* br = UObject::Cast<UTexture>(borders[3]);
+	UTexture* left = UObject::Cast<UTexture>(borders[4]);
 	UTexture* right = UObject::Cast<UTexture>(borders[5]);
 	UTexture* top = UObject::Cast<UTexture>(borders[6]);
 	UTexture* bottom = UObject::Cast<UTexture>(borders[7]);
@@ -94,116 +101,93 @@ void UGC::DrawBorders(float DestX, float DestY, float destWidth, float destHeigh
 	DestX += offsetX;
 	DestY += offsetY;
 
-	float tlX = 0.0f, trX = 0.0f;
-	float tlY = 0.0f, trY = 0.0f;
-	float blX = destWidth, brX = destWidth;
-	float blY = destHeight, brY = destHeight;
+	float gridX[2] = { 0.0f, 0.0f };
+	float gridY[2] = { 0.0f, 0.0f };
+	if (tl)
+	{
+		gridX[0] = std::max(gridX[0], (float)tl->USize());
+		gridY[0] = std::max(gridY[0], (float)tl->VSize());
+	}
+	if (tr)
+	{
+		gridX[1] = std::max(gridX[1], (float)tr->USize());
+		gridY[0] = std::max(gridY[0], (float)tr->VSize());
+	}
+	if (bl)
+	{
+		gridX[0] = std::max(gridX[0], (float)bl->USize());
+		gridY[1] = std::max(gridY[1], (float)bl->VSize());
+	}
+	if (br)
+	{
+		gridX[1] = std::max(gridX[1], (float)br->USize());
+		gridY[1] = std::max(gridY[1], (float)br->VSize());
+	}
+	if (left)
+		gridX[0] = std::max(gridX[0], (float)left->USize());
+	if (right)
+		gridX[1] = std::max(gridX[1], (float)right->USize());
+	if (top)
+		gridY[0] = std::max(gridY[0], (float)top->VSize());
+	if (bottom)
+		gridY[1] = std::max(gridY[1], (float)bottom->VSize());
+
+	if (gridX[0] + gridX[1] > destWidth)
+	{
+		gridX[0] = 0.0f;
+		gridX[1] = 0.0f;
+	}
+
+	if (gridY[0] + gridY[1] > destHeight)
+	{
+		gridY[0] = 0.0f;
+		gridY[1] = 0.0f;
+	}
 
 	if (auto tex = center)
 	{
-		float gridX[2] = { 0.0f, 0.0f };
-		float gridY[2] = { 0.0f, 0.0f };
-		if (tl)
-		{
-			gridX[0] = std::max(gridX[0], (float)tl->USize());
-			gridY[0] = std::max(gridY[0], (float)tl->VSize());
-		}
-		if (tr)
-		{
-			gridX[1] = std::max(gridX[1], (float)tr->USize());
-			gridY[0] = std::max(gridY[0], (float)tr->VSize());
-		}
-		if (bl)
-		{
-			gridX[0] = std::max(gridX[0], (float)bl->USize());
-			gridY[1] = std::max(gridY[1], (float)bl->VSize());
-		}
-		if (br)
-		{
-			gridX[1] = std::max(gridX[1], (float)br->USize());
-			gridY[1] = std::max(gridY[1], (float)br->VSize());
-		}
-		if (left)
-			gridX[0] = std::max(gridX[0], (float)left->USize());
-		if (right)
-			gridX[1] = std::max(gridX[1], (float)right->USize());
-		if (top)
-			gridY[0] = std::max(gridY[0], (float)top->VSize());
-		if (bottom)
-			gridY[1] = std::max(gridY[1], (float)bottom->VSize());
-
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(
-			DestX + gridX[0],
-			DestY + gridY[0],
-			std::max(destWidth - gridX[0] - gridX[1], 0.0f),
-			std::max(destHeight - gridY[0] - gridY[1], 0.0f));
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
+		Rectf dest = Rectf::xywh(DestX + gridX[0], DestY + gridY[0], destWidth - gridX[0] - gridX[1], destHeight - gridY[0] - gridY[1]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = tl) // top left corner
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(DestX, DestY, swidth, sheight);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
-		tlX = dest.right;
-		tlY = dest.bottom;
+		Rectf dest = Rectf::xywh(DestX, DestY, gridX[0], gridY[0]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = tr) // top right corner
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(DestX + destWidth - swidth, DestY, swidth, sheight);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
-		trX = dest.left;
-		trY = dest.bottom;
+		Rectf dest = Rectf::xywh(DestX + destWidth - gridX[1], DestY, gridX[1], gridY[0]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = bl) // bottom left corner
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(DestX, DestY + destHeight - sheight, swidth, sheight);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
-		blX = dest.right;
-		blY = dest.top;
+		Rectf dest = Rectf::xywh(DestX, DestY + destHeight - gridY[1], gridX[0], gridY[1]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = br) // bottom right corner
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(DestX + destWidth - swidth, DestY + destHeight - sheight, swidth, sheight);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
-		brX = dest.left;
-		brY = dest.top;
+		Rectf dest = Rectf::xywh(DestX + destWidth - gridX[1], DestY + destHeight - gridY[1], gridX[1], gridY[1]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = left) // left side
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(DestX, tlY, swidth, blY - tlY);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
+		Rectf dest = Rectf::xywh(DestX, DestY + gridY[0], gridX[0], destHeight - gridY[0] - gridY[1]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = right) // right side
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(DestX + destWidth - swidth, trY, swidth, brY - trY);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
+		Rectf dest = Rectf::xywh(DestX + destWidth - gridX[1], DestY + gridY[0], gridX[1], destHeight - gridY[0] - gridY[1]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = top) // top side
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(tlX, DestY, trX - tlX, sheight);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
+		Rectf dest = Rectf::xywh(DestX + gridX[0], DestY, destWidth - gridX[0] - gridX[1], gridY[0]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 	if (auto tex = bottom) // bottom side
 	{
-		float swidth = (float)tex->USize();
-		float sheight = (float)tex->VSize();
-		Rectf dest = Rectf::xywh(tlX, DestY + destHeight - sheight, brX - blX, sheight);
-		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, swidth, sheight), tileColor(), EffectivePolyFlags());
+		Rectf dest = Rectf::xywh(DestX + gridX[0], DestY + destHeight - gridY[1], destWidth - gridX[0] - gridX[1], gridY[1]);
+		DrawTile(tex, ScaleRect(dest), Rectf::xywh(0.0f, 0.0f, (float)tex->USize(), (float)tex->VSize()), tileColor(), EffectivePolyFlags());
 	}
 }
 
@@ -315,9 +299,16 @@ uint32_t UGC::EffectiveTextPolyFlags()
 {
 	uint32_t polyflags = textPolyFlags() | PF_NoSmooth;
 	if (bTextTranslucent())
-		polyflags |= PF_Translucent;
+	{
+		if (bModulated())
+			polyflags |= PF_Modulated;
+		else
+			polyflags |= PF_Translucent;
+	}
 	else
+	{
 		polyflags |= PF_Masked;
+	}
 	return polyflags;
 }
 
@@ -403,7 +394,7 @@ void UGC::GetTextExtent(float destWidth, float& xExtent, float& yExtent, const s
 	UFont* font = normalFont();
 	if (font)
 	{
-		Sizef extents = DrawText(font, 0.0f, 0.0f, destWidth, textStr, TextColor(), 0, true);
+		Sizef extents = DrawText(font, 0.0f, 0.0f, destWidth > 0.0f ? destWidth : 1000000.0f, textStr, TextColor(), 0, true);
 		xExtent = extents.width;
 		yExtent = extents.height;
 	}
@@ -566,11 +557,11 @@ void UGC::SetStyle(EDrawStyle NewStyle)
 		bMasked() = false;
 		bTranslucent() = true;
 		bModulated() = false;
-		bTextTranslucent() = true;
+		bTextTranslucent() = false;
 		break;
 	case EDrawStyle::Modulated:
 		PolyFlags() = 0;
-		textPolyFlags() = PF_Modulated;
+		textPolyFlags() = 0;
 		bDrawEnabled() = true;
 		bMasked() = false;
 		bTranslucent() = false;
@@ -686,9 +677,7 @@ Sizef UGC::DrawText(UFont* font, float orgX, float orgY, float destWidth, const 
 	Color color = colormoo;
 	color.A = 255; // grr
 
-	if (!bWordWrap())
-		destWidth = 100000.0f;
-
+	float maxWidth = bWordWrap() ? destWidth : 100000.0f;
 
 	// Remove the | and & escapes for now
 	/*
@@ -714,6 +703,7 @@ Sizef UGC::DrawText(UFont* font, float orgX, float orgY, float destWidth, const 
 	float lineHeight = 0.0f;
 
 	float emptyLineHeight = GetTextSize(font, " ").y;
+	lineHeight = emptyLineHeight;
 
 	for (size_t pos = 0; pos < textBlocks.size(); pos++)
 	{
@@ -736,7 +726,7 @@ Sizef UGC::DrawText(UFont* font, float orgX, float orgY, float destWidth, const 
 			}
 			else
 			{
-				lineHeight = std::max(lineHeight, emptyLineHeight);
+				//lineHeight = std::max(lineHeight, emptyLineHeight);
 				curY += lineHeight;
 				totalHeight += lineHeight;
 			}
@@ -744,12 +734,12 @@ Sizef UGC::DrawText(UFont* font, float orgX, float orgY, float destWidth, const 
 			curX = 0;
 			lineBegin = pos + 1;
 			lineWidth = 0.0f;
-			lineHeight = 0.0f;
+			//lineHeight = 0.0f;
 		}
 		else
 		{
 			vec2 blockSize = GetTextSize(font, textBlocks[pos].text);
-			if (lineWidth + blockSize.x > destWidth)
+			if (lineWidth + blockSize.x > maxWidth)
 			{
 				float centerX = 0;
 				if (halign == EHAlign::Center || halign == EHAlign::Full)
@@ -770,19 +760,19 @@ Sizef UGC::DrawText(UFont* font, float orgX, float orgY, float destWidth, const 
 					// Ignore whitespace at the beginning of a word wrapped line
 					lineBegin = pos + 1;
 					lineWidth = 0.0f;
-					lineHeight = 0.0f;
+					//lineHeight = 0.0f;
 				}
 				else
 				{
 					lineBegin = pos;
 					lineWidth = blockSize.x;
-					lineHeight = blockSize.y;
+					//lineHeight = blockSize.y;
 				}
 			}
 			else
 			{
 				lineWidth += blockSize.x;
-				lineHeight = std::max(lineHeight, blockSize.y);
+				//lineHeight = std::max(lineHeight, blockSize.y);
 			}
 		}
 	}

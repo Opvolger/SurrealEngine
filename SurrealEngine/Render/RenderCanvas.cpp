@@ -11,6 +11,17 @@
 #include "Packages/Engine/Resources/UFont.h"
 #include "Packages/Engine/Resources/UPalette.h"
 #include "Packages/Engine/Resources/Level/UModel.h"
+#include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+#include "Packages/Extension/UPlayerPawnExt.h"
+#include "Packages/Extension/Flags/UFlag.h"
+#include "Packages/Extension/Flags/UFlagBase.h"
+#include "Packages/Extension/Flags/UFlagBool.h"
+#include "Packages/Extension/Flags/UFlagByte.h"
+#include "Packages/Extension/Flags/UFlagFloat.h"
+#include "Packages/Extension/Flags/UFlagInt.h"
+#include "Packages/Extension/Flags/UFlagName.h"
+#include "Packages/Extension/Flags/UFlagRotator.h"
+#include "Packages/Extension/Flags/UFlagVector.h"
 #include "GameWindow.h"
 #include "VM/ScriptCall.h"
 #include "Engine.h"
@@ -69,6 +80,11 @@ void RenderSubsystem::ResetCanvas()
 
 void RenderSubsystem::PreRender()
 {
+	// Console seem to have some C++ code that must be set up before rendering it
+	engine->console->BorderLines() = 0;
+	engine->console->BorderPixels() = 0;
+	engine->console->ConsoleLines() = (int)std::round(clamp(engine->console->ConsolePos(), 0.0f, 1.0f) * Canvas.Frame.FY * 0.5f);
+
 	Device->SetSceneNode(&Canvas.Frame);
 	CallEvent(engine->console, EventName::PreRender, { ExpressionValue::ObjectValue(engine->canvas) });
 	if (engine->viewport->Actor())
@@ -189,7 +205,7 @@ void RenderSubsystem::DrawTile(UTexture* Tex, float x, float y, float XL, float 
 	if (Tex->bMasked())
 		flags |= PF_Masked;
 
-	Device->DrawTile(&Canvas.Frame, texinfo, x * Canvas.uiscale, y * Canvas.uiscale, XL * Canvas.uiscale, YL * Canvas.uiscale, U, V, UL, VL, Z, color, fog, flags);
+	Device->DrawTile(texinfo, x * Canvas.uiscale, y * Canvas.uiscale, XL * Canvas.uiscale, YL * Canvas.uiscale, U, V, UL, VL, Z, color, fog, flags);
 }
 
 void RenderSubsystem::DrawTileClipped(UTexture* Tex, float orgX, float orgY, float curX, float curY, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 color, vec4 fog, uint32_t flags, float clipX, float clipY)
@@ -280,7 +296,7 @@ void RenderSubsystem::DrawTextBlockRange(float x, float y, const Array<std::stri
 			float USize = (float)glyph.USize;
 			float VSize = (float)glyph.VSize;
 
-			Device->DrawTile(&Canvas.Frame, texinfo, x * Canvas.uiscale, y * Canvas.uiscale, (float)width * Canvas.uiscale, (float)height * Canvas.uiscale, StartU, StartV, USize, VSize, 1.0f, color, vec4(0.0f), polyflags);
+			Device->DrawTile(texinfo, x * Canvas.uiscale, y * Canvas.uiscale, (float)width * Canvas.uiscale, (float)height * Canvas.uiscale, StartU, StartV, USize, VSize, 1.0f, color, vec4(0.0f), polyflags);
 
 			x += width + spaceX;
 		}
@@ -473,7 +489,7 @@ void RenderSubsystem::DrawTile(TextureInfo& texinfo, const Rectf& dest, const Re
 
 	if (dest.left >= clipBox.left && dest.top >= clipBox.top && dest.right <= clipBox.right && dest.bottom <= clipBox.bottom)
 	{
-		Device->DrawTile(&Canvas.Frame, texinfo, dest.left * Canvas.uiscale, dest.top * Canvas.uiscale, (dest.right - dest.left) * Canvas.uiscale, (dest.bottom - dest.top) * Canvas.uiscale, src.left, src.top, src.right - src.left, src.bottom - src.top, Z, color, fog, flags);
+		Device->DrawTile(texinfo, dest.left * Canvas.uiscale, dest.top * Canvas.uiscale, (dest.right - dest.left) * Canvas.uiscale, (dest.bottom - dest.top) * Canvas.uiscale, src.left, src.top, src.right - src.left, src.bottom - src.top, Z, color, fog, flags);
 	}
 	else
 	{
@@ -505,24 +521,24 @@ void RenderSubsystem::DrawTile(TextureInfo& texinfo, const Rectf& dest, const Re
 		}
 
 		if (d.left < d.right && d.top < d.bottom)
-			Device->DrawTile(&Canvas.Frame, texinfo, d.left * Canvas.uiscale, d.top * Canvas.uiscale, (d.right - d.left) * Canvas.uiscale, (d.bottom - d.top) * Canvas.uiscale, s.left, s.top, s.right - s.left, s.bottom - s.top, Z, color, fog, flags);
+			Device->DrawTile(texinfo, d.left * Canvas.uiscale, d.top * Canvas.uiscale, (d.right - d.left) * Canvas.uiscale, (d.bottom - d.top) * Canvas.uiscale, s.left, s.top, s.right - s.left, s.bottom - s.top, Z, color, fog, flags);
 	}
 }
 
 void RenderSubsystem::Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2, bool useUIScale)
 {
 	auto uiscale = useUIScale ? static_cast<float>(Canvas.uiscale) : 1.0f;
-	Device->Draw2DLine(&Canvas.Frame, Color, LineFlags, vec3(P1.xy() * uiscale, P1.z), vec3(P2.xy() * uiscale, P2.z));
+	Device->Draw2DLine(Color, LineFlags, vec3(P1.xy() * uiscale, P1.z), vec3(P2.xy() * uiscale, P2.z));
 }
 
 void RenderSubsystem::Draw3DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
 {
-	Device->Draw3DLine(&Canvas.Frame, Color, LineFlags, P1, P2);
+	Device->Draw3DLine(Color, LineFlags, P1, P2);
 }
 
 void RenderSubsystem::DrawTile(TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags)
 {
-	Device->DrawTile(&Canvas.Frame, Info, X, Y, XL, YL, U, V, UL, VL, Z, Color, Fog, PolyFlags);
+	Device->DrawTile(Info, X, Y, XL, YL, U, V, UL, VL, Z, Color, Fog, PolyFlags);
 }
 
 vec2 RenderSubsystem::GetTextSize(UFont* font, const std::string& text, float spaceX, float spaceY)
@@ -548,17 +564,69 @@ void RenderSubsystem::DrawTimedemoStats()
 		Canvas.framesDrawn = 0;
 	}
 
-	if (ShowTimedemoStats || engine->LaunchInfo.IsDeusEx())
 	{
 		Array<std::string> lines;
-		lines.push_back(std::to_string(Canvas.fps) + " FPS");
-		lines.push_back(std::to_string(engine->Level->Actors.size()) + " actors");
-		lines.push_back(std::to_string(GC::GetStats().numObjects) + " GC objects");
-		lines.push_back(std::to_string(GC::GetStats().memoryUsage / (1024 * 1024)) + " mb memory used");
-		lines.push_back(std::to_string(Stats.Frames) + " visible frames");
-		lines.push_back(std::to_string(Stats.Surfaces) + " visible surfaces");
-		lines.push_back(std::to_string(Stats.Actors) + " visible actors");
-		lines.push_back(std::to_string(Stats.LightmapsUpdated) + " lightmaps updated");
+		Array<std::string> leftlines;
+
+		if (ShowRenderStats || ShowTimedemoStats || engine->LaunchInfo.IsDeusEx())
+		{
+			lines.push_back(std::to_string(Canvas.fps) + " FPS");
+			lines.push_back(std::to_string(engine->Level->Actors.size()) + " actors");
+			lines.push_back(std::to_string(GC::GetStats().numObjects) + " GC objects");
+			lines.push_back(std::to_string(GC::GetStats().memoryUsage / (1024 * 1024)) + " mb memory used");
+			lines.push_back(std::to_string(Stats.Frames) + " visible frames");
+			lines.push_back(std::to_string(Stats.Surfaces) + " visible surfaces");
+			lines.push_back(std::to_string(Stats.Actors) + " visible actors");
+			lines.push_back(std::to_string(Stats.LightmapsUpdated) + " lightmaps updated");
+		}
+
+		/*
+		if (auto pawnExt = UObject::TryCast<UPlayerPawnExt>(engine->viewport->Actor()))
+		{
+			if (auto flags = pawnExt->FlagBase())
+			{
+				lines.push_back("-- Flags --");
+				for (UFlag* flag : flags->hashTable())
+				{
+					while (flag)
+					{
+						NameString name = flag->FlagName();
+						switch ((EFlagType)flag->flagType())
+						{
+						default:
+							lines.push_back(name.ToString() + ": unknown flag type");
+							break;
+						case EFlagType::Bool:
+							lines.push_back(name.ToString() + ": " + (UObject::Cast<UFlagBool>(flag)->bValue() ? "true" : "false"));
+							break;
+						case EFlagType::Byte:
+							lines.push_back(name.ToString() + ": " + std::to_string(UObject::Cast<UFlagByte>(flag)->byteValue()));
+							break;
+						case EFlagType::Int:
+							lines.push_back(name.ToString() + ": " + std::to_string(UObject::Cast<UFlagInt>(flag)->intValue()));
+							break;
+						case EFlagType::Float:
+							lines.push_back(name.ToString() + ": " + std::to_string(UObject::Cast<UFlagFloat>(flag)->floatValue()));
+							break;
+						case EFlagType::Name:
+							lines.push_back(name.ToString() + ": " + UObject::Cast<UFlagName>(flag)->nameValue().ToString());
+							break;
+						case EFlagType::Vector:
+							lines.push_back(name.ToString() + ": vector");
+							break;
+						case EFlagType::Rotator:
+							lines.push_back(name.ToString() + ": rotator");
+							break;
+						}
+						flag = flag->nextFlag();
+					}
+				}
+			}
+		}
+		*/
+
+		if (ShowAudioStats)
+			engine->audiodev->AddStats(leftlines);
 
 		UFont* font = engine->canvas->SmallFont();
 		if (font)
@@ -573,50 +641,10 @@ void RenderSubsystem::DrawTimedemoStats()
 				curY += curYL;
 			}
 
-			/*
-			Array<std::string> leftlines;
-			engine->audiodev->AddStats(leftlines);
 			curY = 64;
 			for (const std::string& text : leftlines)
 			{
 				float curX = 16.0f;
-				float curXL = 0.0f;
-				float curYL = 0.0f;
-				DrawText(font, vec4(1.0f), 0.0f, 0.0f, curX, curY, curXL, curYL, false, text, PF_NoSmooth | PF_Masked, false);
-				curY += curYL;
-			}
-			*/
-		}
-	}
-
-	if (ShowRenderStats)
-	{
-		Array<std::string> lines;
-		lines.push_back(std::to_string(Canvas.fps) + " FPS");
-		lines.push_back(std::to_string(engine->Level->Actors.size()) + " actors");
-		lines.push_back(std::to_string(GC::GetStats().numObjects) + " GC objects");
-		lines.push_back(std::to_string(GC::GetStats().memoryUsage / (1024 * 1024)) + " mb memory used");
-
-		/*size_t numCollisionActors = 0;
-		for (auto& it : engine->Level->Hash.CollisionActors)
-			numCollisionActors += it.second.size();
-		lines.push_back(std::to_string(numCollisionActors) + " collision actors");*/
-
-		/*lines.push_back(std::to_string(Scene.OpaqueNodes.size() + Scene.TranslucentNodes.size()) + " visible surfaces");
-		lines.push_back(std::to_string(Scene.Actors.size()) + " visible actors");
-		lines.push_back(std::to_string(Scene.Coronas.size()) + " visible coronas");
-
-		lines.push_back(std::to_string(Scene.Clipper.numDrawSpans) + " spans");
-		lines.push_back(std::to_string(Scene.Clipper.numSurfs) + " checked surfaces");
-		lines.push_back(std::to_string(Scene.Clipper.numTris) + " checked triangles");*/
-
-		UFont* font = engine->canvas->MedFont();
-		if (font)
-		{
-			float curY = 180;
-			for (const std::string& text : lines)
-			{
-				float curX = engine->viewport->ViewportWidth() / (float)Canvas.uiscale - GetTextSize(font, text).x - 16;
 				float curXL = 0.0f;
 				float curYL = 0.0f;
 				DrawText(font, vec4(1.0f), 0.0f, 0.0f, curX, curY, curXL, curYL, false, text, PF_NoSmooth | PF_Masked, false);

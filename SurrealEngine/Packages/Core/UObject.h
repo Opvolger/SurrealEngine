@@ -328,7 +328,8 @@ public:
 	NameString GetStateName() const;
 	void GotoState(NameString stateName, const NameString& labelName);
 
-	std::string PrintProperties();
+	void CriticalDelete();
+
 	Array<UProperty*> GetAllProperties();
 	Array<UProperty*> GetAllUserEditableProperties();
 	Array<UProperty*> GetAllTravelProperties();

@@ -31,6 +31,7 @@ struct GLScenePushConstants
 	mat4 ObjectToProjection;
 	mat4 ObjectToView;
 	vec4 NearClip;
+	vec4 PortalClip;
 	int HitIndex;
 	int Padding1, Padding2, Padding3;
 };
@@ -73,12 +74,14 @@ public:
 	void Flush(bool AllowPrecache) override;
 	void Lock(vec4 FlashScale, vec4 FlashFog, vec4 ScreenClear, uint8_t* HitData, int* HitSize) override;
 	void Unlock(bool Blit) override;
-	void DrawComplexSurface(SceneNode* Frame, SurfaceInfo& Surface, SurfaceFacet& Facet) override;
-	void DrawGouraudPolygon(SceneNode* Frame, TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags) override;
-	void DrawTile(SceneNode* Frame, TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags) override;
-	void Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 OrigP, vec3 OrigQ) override;
-	void Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2) override;
-	void Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z) override;
+	void DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Facet) override;
+	void DrawGouraudPolygon(TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags) override;
+	void DrawStencilPolygon(StencilPolygonType type, const vec3* Pts, int NumPts) override;
+	void DrawTile(TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags) override;
+	void Draw3DLine(vec4 Color, uint32_t LineFlags, vec3 OrigP, vec3 OrigQ) override;
+	void Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2) override;
+	void Draw2DPoint(vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z) override;
+	void SetStencilRef(int reference) override;
 	void ClearZ() override;
 	void PushHit(const uint8_t* Data, int Count) override;
 	void PopHit(int Count, bool bForce) override;
@@ -138,6 +141,7 @@ public:
 		std::shared_ptr<GLDepthStencilState> DepthStencilState;
 		float MinDepth = 0.1f;
 		float MaxDepth = 1.0f;
+		GLRasterizerState* RasterizerState[2] = { nullptr, nullptr };
 	};
 
 	struct
@@ -147,15 +151,19 @@ public:
 		std::shared_ptr<GLBuffer> VertexBuffer;
 		std::shared_ptr<GLBuffer> IndexBuffer;
 		std::shared_ptr<GLBuffer> ConstantBuffer;
-		std::shared_ptr<GLRasterizerState> RasterizerState[2];
+		std::shared_ptr<GLRasterizerState> RasterizerState[4];
 		std::shared_ptr<GLFragmentShader> FragmentShader;
 		std::shared_ptr<GLFragmentShader> FragmentShaderAlphaTest;
+		std::shared_ptr<GLFragmentShader> FragmentShaderDepthClear;
 		std::shared_ptr<GLProgram> ShaderProgram;
 		std::shared_ptr<GLProgram> ShaderProgramAlphaTest;
+		std::shared_ptr<GLProgram> ShaderProgramDepthClear;
 		std::shared_ptr<GLSampler> Samplers[16];
 		ScenePipelineState Pipelines[33];
+		ScenePipelineState TilePipelines[33];
 		ScenePipelineState LinePipeline[2];
 		ScenePipelineState PointPipeline[2];
+		ScenePipelineState StencilPipelines[3];
 		float LODBias = 0.0f;
 	} ScenePass;
 
@@ -224,6 +232,7 @@ public:
 	{
 		int ComplexSurfaces = 0;
 		int GouraudPolygons = 0;
+		int StencilPolygons = 0;
 		int Tiles = 0;
 		int DrawCalls = 0;
 		int Uploads = 0;
@@ -270,7 +279,7 @@ private:
 	void ComputeBlurSamples(int sampleCount, float blurAmount, float* sampleWeights);
 
 	void SetPipeline(ScenePipelineState* pipeline);
-	void SetPipeline(uint32_t polyflags);
+	void SetPipeline(uint32_t polyflags, bool tile);
 	void SetDescriptorSet(uint32_t polyflags, GLCachedTexture* tex = nullptr, bool clamp = false);
 	void SetDescriptorSet(uint32_t polyflags, const ComplexSurfaceInfo& info);
 
@@ -311,7 +320,7 @@ private:
 
 	int GetSettingsMultisample();
 
-	ScenePipelineState* GetPipeline(uint32_t PolyFlags);
+	ScenePipelineState* GetPipeline(uint32_t PolyFlags, bool tile);
 
 	std::shared_ptr<GLBlendState> CreateBlendState(const GLBlendDesc& desc);
 	std::shared_ptr<GLRasterizerState> CreateRasterizerState(const GLRasterizerDesc& desc);
@@ -335,7 +344,7 @@ private:
 	void SetViewport(const GLViewport& viewport);
 	void SetBufferData(GLenum target, GLenum usage, GLBuffer* buffer, const void* data, size_t size);
 	void SetBlendState(GLBlendState* blendState, const float* BlendConstants = nullptr);
-	void SetDepthStencilState(GLDepthStencilState* depthStencilState);
+	void SetDepthStencilState(GLDepthStencilState* depthStencilState, int stencilRef);
 	void SetRasterizerState(GLRasterizerState* rasterizerState);
 	void SetUniformBuffers(int start, int count, GLBuffer** buffers);
 	void SetTextures(int start, int count, GLTexture** textures);
@@ -374,6 +383,8 @@ private:
 	bool CurrentFullscreen = 0;
 	int CurrentSizeX = 0;
 	int CurrentSizeY = 0;
+
+	int StencilRef = 0;
 };
 
 inline void GLRenderDevice::SetPipeline(ScenePipelineState* pipeline)
@@ -385,9 +396,9 @@ inline void GLRenderDevice::SetPipeline(ScenePipelineState* pipeline)
 	}
 }
 
-inline void GLRenderDevice::SetPipeline(uint32_t PolyFlags)
+inline void GLRenderDevice::SetPipeline(uint32_t PolyFlags, bool tile)
 {
-	auto pipeline = GetPipeline(PolyFlags);
+	auto pipeline = GetPipeline(PolyFlags, tile);
 	if (pipeline != Batch.Pipeline)
 	{
 		AddDrawBatch();

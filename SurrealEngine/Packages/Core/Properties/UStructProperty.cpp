@@ -62,10 +62,18 @@ void UStructProperty::SaveHeader(void* data, PropertyHeader& header)
 
 void UStructProperty::SaveValue(void* data, PackageStreamWriter* stream)
 {
+	SaveStructMemberValue(data, stream);
+}
+
+void UStructProperty::SaveStructMemberValue(void* data, PackageStreamWriter* stream)
+{
+	if (Struct->Properties.empty())
+		throw std::runtime_error("Struct has no properties");
+
 	for (UProperty* fieldprop : Struct->Properties)
 	{
 		void* fielddata = (uint8_t*)data + fieldprop->DataOffset.DataOffset;
-		fieldprop->SaveValue(fielddata, stream);
+		fieldprop->SaveStructMemberValue(fielddata, stream);
 	}
 }
 
@@ -216,7 +224,7 @@ void UStructProperty::GetExportText(std::string& buf, const std::string& whitesp
 	}
 }
 
-std::string UStructProperty::PrintValue(const void* data)
+std::string UStructProperty::GetValueAsString(const void* data)
 {
 	if (Struct)
 	{
@@ -231,14 +239,14 @@ std::string UStructProperty::PrintValue(const void* data)
 					print += ", ";
 				print += fieldprop->Name.ToString();
 				print += "=";
-				print += fieldprop->PrintValue(d + fieldprop->DataOffset.DataOffset);
+				print += fieldprop->GetValueAsString(d + fieldprop->DataOffset.DataOffset);
 			}
 		}
 		return "(" + print + ")";
 	}
 	else
 	{
-		return "null struct";
+		return {};
 	}
 }
 
