@@ -70,6 +70,27 @@ UnrealURL::UnrealURL(std::string urlString)
 
 		urlString = (hostEndPos != std::string::npos) ? rest.substr(hostEndPos) : std::string();
 	}
+	else
+	{
+		// Without a protocol UE1 still treats a first part that looks like an address as a server, so
+		// "open 127.0.0.1" and "127.0.0.1:7777" connect instead of looking for a map file with that name.
+		// Map names have no dots unless they carry the map extension (e.g. "Index.unr").
+		size_t hostEndPos = StrTools::find_first_of_any(urlString, "?/#");
+		std::string hostPort = urlString.substr(0, hostEndPos);
+		size_t colonPos = hostPort.find(':');
+		std::string hostPart = hostPort.substr(0, colonPos);
+		std::string lowerHost = hostPart;
+		for (char& c : lowerHost) c = std::tolower(c);
+		bool hasMapExtension = lowerHost.size() >= 4 && lowerHost.compare(lowerHost.size() - 4, 4, ".unr") == 0;
+		bool validPort = colonPos != std::string::npos && colonPos + 1 < hostPort.size() && hostPort.find_first_not_of("0123456789", colonPos + 1) == std::string::npos;
+		if (!hostPart.empty() && !hasMapExtension && (hostPart.find('.') != std::string::npos || validPort))
+		{
+			Host = hostPart;
+			if (validPort)
+				Port = std::atoi(hostPort.substr(colonPos + 1).c_str());
+			urlString = (hostEndPos != std::string::npos) ? urlString.substr(hostEndPos) : std::string();
+		}
+	}
 
 	size_t mapNamePos = StrTools::find_first_of_any(urlString, "?/#");
 
