@@ -207,6 +207,7 @@ private:
 	void TryLoadNetworkMap(const std::string& levelName);
 	// packetData/packetSize is the full received packet a bunch's content offset is relative to
 	// (matches how ReadBunchStrings/ReadBunchRawBytes already address bunch content in the .cpp).
+	void ApplySimAnim(UActor* actor, const NameString& oldAnimSequence, float oldAnimFrame, bool simAnimReceived);
 	void HandleActorBunch(const uint8_t* packetData, int packetSize, int chIndex, bool bOpen, bool bClose, int contentBitOffset, int contentBits);
 	void PossessIfOwnPawn(UActor* actor);
 

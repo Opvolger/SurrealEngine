@@ -1036,6 +1036,40 @@ UObject* RemoteConnection::PackageMapIndexToObject(int flatIndex) const
 	return nullptr;
 }
 
+// Another player, a bot or anything else the server animates: it replicates AnimSequence plus SimAnim, the
+// animation state packed as X = AnimFrame*10000, Y = AnimRate*5000, Z = TweenRate*1000, W = AnimLast*10000
+// (W negative for a looping animation). Unpack it so the actor animates here as it does on the server;
+// without this other players stood frozen or slid along without moving their legs.
+void RemoteConnection::ApplySimAnim(UActor* actor, const NameString& oldAnimSequence, float oldAnimFrame, bool simAnimReceived)
+{
+	if (!actor || !actor->Mesh() || (engine && engine->viewport && actor == (UActor*)engine->viewport->Actor()))
+		return; // our own pawn animates itself (bClientAnim)
+
+	const vec4 simAnim = actor->Value<vec4>(PropOffsets_Actor.SimAnim); // X, Y, Z, W as declared in Actor.uc
+	if (actor->AnimSequence() != oldAnimSequence)
+	{
+		// A new animation: blend from the pose of the old one, as PlayAnim/LoopAnim do.
+		NameString newAnimSequence = actor->AnimSequence();
+		actor->AnimSequence() = oldAnimSequence;
+		actor->AnimFrame() = oldAnimFrame;
+		actor->SetTweenFromAnimFrame();
+		actor->AnimSequence() = newAnimSequence;
+	}
+	if (!simAnimReceived)
+		return; // only the sequence changed: keep animating with the current frame and rates
+
+	actor->AnimFrame() = simAnim.x * 0.0001f;
+	actor->AnimRate() = simAnim.y * 0.0002f;
+	actor->TweenRate() = simAnim.z * 0.001f;
+	actor->AnimLast() = std::abs(simAnim.w) * 0.0001f;
+	actor->bAnimLoop() = simAnim.w < 0.0f;
+	actor->bAnimFinished() = false;
+
+	if (DebugNet() && getenv("SE_NET_LOG_ANIM"))
+		fprintf(stderr, "[Net] SIMANIM %s seq=%s frame=%.3f rate=%.3f tween=%.3f last=%.3f loop=%d\n", actor->Name.ToString().c_str(),
+			actor->AnimSequence().ToString().c_str(), actor->AnimFrame(), actor->AnimRate(), actor->TweenRate(), actor->AnimLast(), (int)actor->bAnimLoop());
+}
+
 // Reimplements UPackageMapLevel::SerializeObject's read path (UnNetDrv.cpp): one bit selects
 // between a live actor-channel reference and a static package-object reference (see
 // RemoteConnection.h's DecodeObjectRef comment).
@@ -1867,6 +1901,10 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 	}
 
 	bool moverSimUpdate = false; // a Mover got a new SimInterpolate: its motion has (re)started on the server
+	bool simAnimUpdate = false; // the server sent this actor's packed animation state (SimAnim)
+	bool animSequenceUpdate = false; // ... or a new AnimSequence
+	NameString oldAnimSequence = actor->AnimSequence();
+	float oldAnimFrame = actor->AnimFrame();
 	int remainBeforeRep = br.RemainingBits(); // end-of-bunch alignment check: a correctly decoded bunch leaves 0 bits when the final index read fails
 	std::string lastFieldName;
 	uint32_t repIndex = br.ReadInt((uint32_t)classCache->GetMaxIndex());
@@ -1909,6 +1947,10 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 			}
 			if (prop->Name == "SimInterpolate")
 				moverSimUpdate = true;
+			if (prop->Name == "SimAnim")
+				simAnimUpdate = true;
+			else if (prop->Name == "AnimSequence")
+				animSequenceUpdate = true;
 			if (DebugNet() && (prop->Name == "DrawScale" || prop->Name == "Mesh" || prop->Name == "bHidden" || prop->Name == "bCanClientFire" || prop->Name == "Affector") && UObject::TryCast<UWeapon>(actor))
 			{
 				std::string v = prop->Name == "bCanClientFire" ? std::to_string((int)actor->GetBool("bCanClientFire")) : prop->Name == "Affector" ? std::string("(object)") : prop->Name == "DrawScale" ? std::to_string(*(float*)elementPtr) : prop->Name == "Mesh" ? (*(UObject**)elementPtr ? (*(UObject**)elementPtr)->Name.ToString() : std::string("None")) : std::to_string((int)actor->bHidden());
@@ -2037,6 +2079,9 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 
 	// The native half of Mover replication (AMover::PostNetReceive in the original engine): the server sends where
 	// a door started from and how far along its move it is; the client resumes that move locally.
+	if (simAnimUpdate || animSequenceUpdate)
+		ApplySimAnim(actor, oldAnimSequence, oldAnimFrame, simAnimUpdate);
+
 	if (moverSimUpdate)
 	{
 		if (UMover* mover = UObject::TryCast<UMover>(actor))
