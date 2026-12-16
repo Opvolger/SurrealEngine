@@ -343,6 +343,10 @@ ExpressionValue Frame::Call(UFunction* func, UObject* instance, const ArrayView<
 		if (traced)
 			snprintf(where, sizeof(where), " loc=(%.0f,%.0f,%.0f)", traced->Location().x, traced->Location().y, traced->Location().z);
 		fprintf(stderr, "[Trace] %s.%s on %s role=%d%s args:%s\n", instance->Class->Name.ToString().c_str(), func->Name.ToString().c_str(), instance->Name.ToString().c_str(), (int)(traced ? traced->Role() : -1), where, a.c_str());
+		// SE_DEBUG_TRACE_STACK=1: also print the script call stack that led to the traced call.
+		static const bool traceStack = std::getenv("SE_DEBUG_TRACE_STACK") != nullptr;
+		if (traceStack)
+			fprintf(stderr, "[Trace]   callstack:\n%s\n", GetCallstack().c_str());
 	}
 
 	// A client->server net function (ServerMove and friends) called on an actor that the server replicates

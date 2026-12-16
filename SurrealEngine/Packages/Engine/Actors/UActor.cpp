@@ -206,7 +206,13 @@ void UActor::Tick(float elapsed)
 				StateFrame->SetLatentState(LatentRunState::Continue);
 		}
 
-		if (Role() >= ROLE_SimulatedProxy && StateFrame->GetLatentState() == LatentRunState::Continue)
+		// Like UE1, state code only runs where the actor is authoritative, or in a "simulated state" on a
+		// network client. Without this a replicated weapon runs Inventory.Pickup's state code on the client
+		// (it entered that state while it was being spawned) and BecomePickup() turns it back into the
+		// pickup mesh, drawn huge in front of the camera.
+		UState* state = UObject::TryCast<UState>(StateFrame->GetFunc());
+		bool runStateCode = Role() == ROLE_Authority || (Role() >= ROLE_SimulatedProxy && state && AllFlags(state->StateFlags, ScriptStateFlags::Simulated));
+		if (runStateCode && StateFrame->GetLatentState() == LatentRunState::Continue)
 		{
 			StateFrame->Tick();
 		}
