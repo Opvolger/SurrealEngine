@@ -248,8 +248,13 @@ void UActor::Tick(float elapsed)
 		}
 	}
 
+	// SE_DEBUG_FREEZECLASS=RocketMk2,UT_Grenade: actors of these classes skip their physics, so they hang where they
+	// were spawned and can be looked at (debugging how a fast projectile is drawn).
+	static const std::string freezeClasses = std::getenv("SE_DEBUG_FREEZECLASS") ? std::string(",") + std::getenv("SE_DEBUG_FREEZECLASS") + "," : std::string();
+	bool frozenForDebug = !freezeClasses.empty() && freezeClasses.find("," + Class->Name.ToString() + ",") != std::string::npos;
+
 	// See autonomousPhysicsLastTick: the script already runs the physics for a client's own pawn.
-	if (!(Role() == ROLE_AutonomousProxy && autonomousPhysicsLastTick))
+	if (!(Role() == ROLE_AutonomousProxy && autonomousPhysicsLastTick) && !frozenForDebug)
 		TickPhysics(elapsed);
 
 	if (TimerRate() > 0.0f) // Role() == ROLE_Authority && RemoteRole() == ROLE_AutonomousProxy
