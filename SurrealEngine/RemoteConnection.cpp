@@ -1058,6 +1058,13 @@ void RemoteConnection::ApplySimAnim(UActor* actor, const NameString& oldAnimSequ
 	if (!simAnimReceived)
 		return; // only the sequence changed: keep animating with the current frame and rates
 
+	// A negative AnimFrame means "tweening into the sequence" (PlayAnim/TweenAnim with a tween time on the server).
+	// The renderer blends from TweenFromAnimFrame, which PlayAnim fills in from the current pose - but PlayAnim ran
+	// on the server. A freshly spawned rocket or grenade never had one (T stays at its -1 "unset" value), so it was
+	// drawn with a blend factor of -1 and came out black. Record the pose here when a tween starts.
+	if (simAnim.x < 0.0f && actor->AnimSequence() == oldAnimSequence && (oldAnimFrame >= 0.0f || actor->TweenFromAnimFrame.T < 0.0f))
+		actor->SetTweenFromAnimFrame();
+
 	actor->AnimFrame() = simAnim.x * 0.0001f;
 	actor->AnimRate() = simAnim.y * 0.0002f;
 	actor->TweenRate() = simAnim.z * 0.001f;
