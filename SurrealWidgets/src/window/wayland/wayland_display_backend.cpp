@@ -237,6 +237,36 @@ void WaylandDisplayBackend::ConnectKeyboardEvents()
 		}
 	};
 
+	m_waylandKeyboard.on_leave() = [this] (uint32_t serial, wayland::surface_t surfaceLeft) {
+		// The compositor sends no key release for keys still held when the keyboard focus leaves, such as the
+		// Alt of Alt+Tab. Release them here, or they stay pressed (in UT99 Alt fires the weapon) and keep repeating.
+		StopKeyboardTimers();
+
+		WaylandDisplayWindow* window = m_FocusWindow;
+		if (!window || window->GetWindowSurface() != surfaceLeft)
+		{
+			window = nullptr;
+			for (auto win : s_Windows)
+			{
+				if (win->GetWindowSurface() == surfaceLeft)
+					window = win;
+			}
+		}
+
+		for (auto& keyState : inputKeyStates)
+		{
+			if (keyState.second)
+			{
+				keyState.second = false;
+				if (window)
+					window->windowHost->OnWindowKeyUp(keyState.first);
+			}
+		}
+
+		if (window)
+			window->windowHost->OnWindowDeactivated();
+	};
+
 	m_waylandKeyboard.on_key() = [this] (uint32_t serial, uint32_t time, uint32_t key, wayland::keyboard_key_state state) {
 		// key is Linux evdev scancode, to translate it to XKB keycode, we must add 8
 		xkb_keysym_t sym = xkb_state_key_get_one_sym(m_KeyboardState, key + 8);
