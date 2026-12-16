@@ -1430,6 +1430,20 @@ bool RemoteConnection::TrySendRPC(UObject* instance, UFunction* function, const 
 	if (channelIt == actorChannelsByActor.end())
 		return false; // not an actor the server replicates to us
 
+	// A state can override a net function (PlayerPawn's state Dying has its own ServerReStartPlayer). Like UE1,
+	// which walks up to the topmost super function for an RPC, use the version declared in the class: its
+	// replication condition and net index are the ones the server knows. Without this the state's version
+	// was not recognised as an RPC and ran locally, so clicking to respawn after dying did nothing.
+	if (!UObject::TryCast<UClass>(function->Outer()))
+	{
+		for (UClass* cls = actor->Class; cls; cls = static_cast<UClass*>(cls->BaseStruct))
+		{
+			UFunction* classFunction = cls->GetFunction(function->Name);
+			if (classFunction && AllFlags(classFunction->FuncFlags, FunctionFlags::Net))
+				function = classFunction; // keep going: the topmost one wins
+		}
+	}
+
 	const std::string functionName = function->Name.ToString();
 	if (actor->Role() >= ROLE_Authority)
 		return false;
@@ -2242,6 +2256,12 @@ void RemoteConnection::Tick(float elapsed)
 				engine->LevelInfo ? engine->LevelInfo->GetFloat("TimeSeconds") : -1.0f, engine->LevelInfo ? engine->LevelInfo->GetFloat("TimeDilation") : -1.0f);
 		}
 		fprintf(stderr, "[Net] PLAYER CurrentNetSpeed=%d ConfiguredLanSpeed=%d ConfiguredInternetSpeed=%d\n", (int)engine->viewport->GetInt("CurrentNetSpeed"), (int)engine->viewport->GetInt("ConfiguredLanSpeed"), (int)engine->viewport->GetInt("ConfiguredInternetSpeed"));
+		{
+			// What PlayerPawn.ReplicateMove bases its "send now or keep buffering" decision on.
+			UObject* pending = pawn->GetUObject("PendingMove");
+			fprintf(stderr, "[Net] PAWNMOVE ClientUpdateTime=%.4f PendingMove=%s Delta=%.4f MergeCount=%d CurrentTimeStamp=%.3f\n", pawn->GetFloat("ClientUpdateTime"),
+				pending ? pending->Name.ToString().c_str() : "None", pending ? pending->GetFloat("Delta") : 0.0f, pending ? (int)pending->GetByte("MergeCount") : -1, pawn->GetFloat("CurrentTimeStamp"));
+		}
 		fprintf(stderr, "[Net] PAWNINPUT aBaseY=%.1f aBaseX=%.1f aStrafe=%.1f aForward=%.1f bFire=%d bAltFire=%d\n", pawn->aBaseY(), pawn->aBaseX(), pawn->aStrafe(), pawn->aForward(), (int)pawn->bFire(), (int)pawn->bAltFire());
 		if (UWeapon* weaponObj = pawn->Weapon())
 		{
