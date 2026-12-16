@@ -1,0 +1,68 @@
+# Runs when cpack makes a package (CPACK_PROJECT_CONFIG_FILE).
+cmake_policy(SET CMP0057 NEW) # if(... IN_LIST ...)
+
+if(CPACK_GENERATOR STREQUAL "DEB")
+	# The dependencies of the .deb are the packages of the shared libraries that the binaries use, as dpkg-shlibdeps
+	# finds them. Some library packages name a package that does not exist in their shlibs file (Debian 13's waylandpp
+	# gives libwayland-client-unstable++1, which is in libwayland-client++1). Such a dependency can never be installed,
+	# so leave out each package that is not installed here: the build machine has all the libraries the binaries use.
+	find_program(SURREAL_DPKG_SHLIBDEPS dpkg-shlibdeps)
+	if(SURREAL_DPKG_SHLIBDEPS)
+		set(shlibdir "@CMAKE_BINARY_DIR@/shlibdeps")
+		file(MAKE_DIRECTORY "${shlibdir}/debian")
+		file(WRITE "${shlibdir}/debian/control" "Source: surrealengine\n\nPackage: surrealengine\nArchitecture: any\n")
+		execute_process(
+			COMMAND ${SURREAL_DPKG_SHLIBDEPS} -O "-l@CMAKE_BINARY_DIR@"
+				"@CMAKE_BINARY_DIR@/SurrealEngine" "@CMAKE_BINARY_DIR@/SurrealEditor" "@CMAKE_BINARY_DIR@/SurrealDebugger"
+			WORKING_DIRECTORY "${shlibdir}"
+			OUTPUT_VARIABLE shlibs
+			ERROR_VARIABLE shlibsError
+			RESULT_VARIABLE shlibsResult)
+		if(NOT shlibsResult EQUAL 0)
+			message(FATAL_ERROR "dpkg-shlibdeps failed: ${shlibsError}")
+		endif()
+		string(REGEX REPLACE "^shlibs:Depends=" "" shlibs "${shlibs}")
+		string(STRIP "${shlibs}" shlibs)
+		string(REPLACE ", " ";" shlibs "${shlibs}")
+		set(depends "")
+		foreach(dep IN LISTS shlibs)
+			string(REGEX REPLACE " .*" "" depPackage "${dep}")
+			# One status line for each architecture of the package (a multiarch system can have it for i386 also)
+			execute_process(COMMAND dpkg-query -W "-f=\${db:Status-Status}\n" "${depPackage}" OUTPUT_VARIABLE status ERROR_QUIET)
+			if(status MATCHES "(^|\n)installed\n")
+				list(APPEND depends "${dep}")
+			else()
+				message(STATUS "Package dependency ${dep} left out: no installed package has that name")
+			endif()
+		endforeach()
+
+		# dpkg-shlibdeps leaves out a library whose symbols the binaries do not use. The engine links libOpenGL but
+		# gets all its functions at run time, so libopengl0 was left out, and the engine does not start without it.
+		# Each library that a binary links directly needs its package.
+		set(depPackages "")
+		foreach(dep IN LISTS depends)
+			string(REGEX REPLACE " .*" "" depPackage "${dep}")
+			list(APPEND depPackages "${depPackage}")
+		endforeach()
+		execute_process(
+			COMMAND readelf -d "@CMAKE_BINARY_DIR@/SurrealEngine" "@CMAKE_BINARY_DIR@/SurrealEditor" "@CMAKE_BINARY_DIR@/SurrealDebugger"
+			OUTPUT_VARIABLE dynamic)
+		string(REGEX MATCHALL "Shared library: \\[[^]]+\\]" needed "${dynamic}")
+		list(REMOVE_DUPLICATES needed)
+		foreach(lib IN LISTS needed)
+			string(REGEX REPLACE "Shared library: \\[(.*)\\]" "\\1" lib "${lib}")
+			if(lib MATCHES "^libSurrealVideo")
+				continue()
+			endif()
+			execute_process(COMMAND dpkg -S "/${lib}" OUTPUT_VARIABLE owner ERROR_QUIET)
+			string(REGEX MATCH "^[^:,]+" owner "${owner}")
+			if(owner AND NOT owner IN_LIST depPackages)
+				message(STATUS "Package dependency ${owner} added for ${lib}")
+				list(APPEND depends "${owner}")
+				list(APPEND depPackages "${owner}")
+			endif()
+		endforeach()
+		list(JOIN depends ", " CPACK_DEBIAN_PACKAGE_DEPENDS)
+		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+	endif()
+endif()

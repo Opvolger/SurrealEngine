@@ -1362,10 +1362,9 @@ if(UNIX AND NOT APPLE AND NOT HAIKU)
 
 	set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 	set(CPACK_DEBIAN_PACKAGE_SECTION "games")
-	find_program(DPKG_SHLIBDEPS dpkg-shlibdeps)
-	if(DPKG_SHLIBDEPS)
-		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON) # the shared libraries the binaries need become package dependencies
-	endif()
+	# The dependencies of the .deb come from dpkg-shlibdeps in this file, at the time cpack runs
+	configure_file(Packaging/linux/CPackProjectConfig.cmake.in ${CMAKE_BINARY_DIR}/CPackProjectConfig.cmake @ONLY)
+	set(CPACK_PROJECT_CONFIG_FILE ${CMAKE_BINARY_DIR}/CPackProjectConfig.cmake)
 
 	set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 	set(CPACK_RPM_PACKAGE_LICENSE "BSD-3-Clause AND MIT")
