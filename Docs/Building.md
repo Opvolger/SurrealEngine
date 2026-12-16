@@ -13,6 +13,7 @@ Use CMake to build the project. Development versions of the following packages a
 * pthreads
 * dl
 * alsa (libasound2)
+* X11 and XInput2 (libX11, libXi)
 * waylandpp (Optional - C++ bindings for Wayland protocols, used on SurrealWidgets Wayland backend)
 * SDL2 or SDL3 (Optional - Used on SurrealWidgets SDL2/SDL3 backends)
 
@@ -26,15 +27,15 @@ Use CMake to build the project. Development versions of the following packages a
 
 #### Ubuntu
 
-    # apt install cmake g++ libasound-dev libopenal-dev libdbus-1-dev libsdl3-dev libxkbcommon-dev waylandpp-dev
+    # apt install cmake g++ libasound-dev libopenal-dev libdbus-1-dev libsdl3-dev libxkbcommon-dev libx11-dev libxi-dev waylandpp-dev
 
 #### Arch Linux
 
-    # pacman -S libx11 gcc git cmake sdl3 alsa-lib waylandpp
+    # pacman -S libx11 libxi gcc git cmake sdl3 alsa-lib waylandpp
 
 #### Fedora
 
-    # dnf install libX11 libX11-devel libxkbcommon libxkbcommon-devel SDL3-devel openal-soft-devel alsa-lib-devel waylandpp waylandpp-devel
+    # dnf install libX11 libX11-devel libXi-devel libxkbcommon libxkbcommon-devel SDL3-devel openal-soft-devel alsa-lib-devel waylandpp waylandpp-devel
 
 ### After installing prerequisites
 
