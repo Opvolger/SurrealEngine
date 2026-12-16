@@ -743,7 +743,7 @@ void Engine::UnloadMap()
 	// GC::Collect();
 }
 
-void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::string>& travelInfo, bool isNetworkClient)
+void Engine::LoadMap(UnrealURL url, std::map<std::string, std::string> travelInfo, bool isNetworkClient)
 {
 	ClientTravelInfo.URL.Clear();
 
