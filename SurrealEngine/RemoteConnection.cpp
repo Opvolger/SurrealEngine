@@ -1920,12 +1920,9 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 				decodeTrail += " " + prop->Name.ToString() + "(" + prop->Class->Name.ToString() + ",rep" + std::to_string(repIndex) + ")@" + std::to_string(br.GetBitPos());
 
 			void* elementPtr = prop->GetElement(actor->GetProperty(prop), element);
-			{
-				// SE_NET_LOG_PROPS=ripper,UT_FlakCannon: log every property the server sends for these classes.
-				static const std::string logProps = getenv("SE_NET_LOG_PROPS") ? std::string(",") + getenv("SE_NET_LOG_PROPS") + "," : std::string();
-				if (!logProps.empty() && logProps.find("," + actor->Class->Name.ToString() + ",") != std::string::npos)
-					fprintf(stderr, "[Net] PROP %s ch=%d %s (rep %u)\n", actor->Class->Name.ToString().c_str(), chIndex, prop->Name.ToString().c_str(), repIndex);
-			}
+			// SE_NET_LOG_PROPS=ripper,UT_FlakCannon: log every property the server sends for these classes, with its value.
+			static const std::string logProps = getenv("SE_NET_LOG_PROPS") ? std::string(",") + getenv("SE_NET_LOG_PROPS") + "," : std::string();
+			bool logThisProp = !logProps.empty() && logProps.find("," + actor->Class->Name.ToString() + ",") != std::string::npos;
 			if (DebugNet() && (prop->Name == "TimeDilation" || prop->Name == "Pauser"))
 				fprintf(stderr, "[Net] LEVELPROP incoming %s for %s on channel %d\n", prop->Name.ToString().c_str(), actor->Class->Name.ToString().c_str(), chIndex);
 			if (DebugNet() && prop->Name == "PlayerViewOffset")
@@ -1942,6 +1939,22 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 				if (DebugNet())
 					fprintf(stderr, "[Net] RemoteConnection: actor channel %d: unsupported property type for \"%s\" - abandoning rest of this bunch\n", chIndex, prop->Name.ToString().c_str());
 				break;
+			}
+			if (logThisProp)
+			{
+				std::string v;
+				switch (prop->ValueType)
+				{
+				case ExpressionValueType::ValueByte: v = std::to_string(*(uint8_t*)elementPtr); break;
+				case ExpressionValueType::ValueInt: v = std::to_string(*(int32_t*)elementPtr); break;
+				case ExpressionValueType::ValueFloat: v = std::to_string(*(float*)elementPtr); break;
+				case ExpressionValueType::ValueBool: v = std::to_string((int)((*(uint32_t*)elementPtr & prop->DataOffset.BitfieldMask) != 0)); break;
+				case ExpressionValueType::ValueObject: v = *(UObject**)elementPtr ? (*(UObject**)elementPtr)->Class->Name.ToString() + "'" + (*(UObject**)elementPtr)->Name.ToString() + "'" : std::string("None"); break;
+				case ExpressionValueType::ValueName: v = ((NameString*)elementPtr)->ToString(); break;
+				case ExpressionValueType::ValueVector: { vec3 x = *(vec3*)elementPtr; v = "(" + std::to_string(x.x) + "," + std::to_string(x.y) + "," + std::to_string(x.z) + ")"; break; }
+				default: v = "?"; break;
+				}
+				fprintf(stderr, "[Net] PROP %s ch=%d %s[%d] = %s (rep %u)\n", actor->Class->Name.ToString().c_str(), chIndex, prop->Name.ToString().c_str(), element, v.c_str(), repIndex);
 			}
 			if (prop->Name == "SimInterpolate")
 				moverSimUpdate = true;
