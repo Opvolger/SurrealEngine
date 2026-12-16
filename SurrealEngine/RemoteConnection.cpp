@@ -2105,7 +2105,16 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 
 		// The server destroyed this actor (a projectile that hit something, an effect that ran its course) or lost
 		// interest in it: a copy the client spawned for the channel goes away with it. Level actors stay.
-		if (spawnedActorChannels.erase(chIndex) && actor && !actor->bDeleteMe() && actor != (UActor*)(engine && engine->viewport ? engine->viewport->Actor() : nullptr))
+		// bNetTemporary actors (projectiles, most effects) stay too: the server sends them once and closes the
+		// channel straight away, and from then on the client simulates them itself (a rocket flies on and runs its
+		// simulated Explode on impact, which spawns the explosion). Their LifeSpan or own script removes them.
+		bool spawnedHere = spawnedActorChannels.erase(chIndex) != 0;
+		if (spawnedHere && actor && !actor->bDeleteMe() && actor->bNetTemporary())
+		{
+			if (DebugNet())
+				fprintf(stderr, "[Net] RemoteConnection: channel %d closed - keeping temporary %s %s\n", chIndex, actor->Class->Name.ToString().c_str(), actor->Name.ToString().c_str());
+		}
+		else if (spawnedHere && actor && !actor->bDeleteMe() && actor != (UActor*)(engine && engine->viewport ? engine->viewport->Actor() : nullptr))
 		{
 			try
 			{
