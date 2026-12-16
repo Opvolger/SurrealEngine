@@ -104,7 +104,9 @@ FontGlyph UFont::GetGlyph(char c) const
 
 FontGlyph UFont::FindGlyph(char c) const
 {
-	size_t index = c;
+	// Through unsigned char: where char is signed (x86), a byte of 128 or above (Latin-1 letters such as é)
+	// would become a huge index, miss every page and draw as a space
+	size_t index = static_cast<unsigned char>(c);
 	for (auto& page : pages)
 	{
 		if (index < page.Characters.size())
