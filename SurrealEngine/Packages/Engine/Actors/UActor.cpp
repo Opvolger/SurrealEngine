@@ -15,7 +15,7 @@
 #include "VM/ScriptCall.h"
 #include "VM/Frame.h"
 
-UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation)
+UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation, bool remoteOwned)
 {
 	if (!SpawnClass || SpawnClass->ClsFlags & ClassFlags::Abstract)
 	{
@@ -30,7 +30,7 @@ UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std
 	float height = SpawnClass->GetDefaultObject<UActor>()->CollisionHeight();
 	bool bCollideWorld = SpawnClass->GetDefaultObject<UActor>()->bCollideWorld();
 	bool bCollideWhenPlacing = SpawnClass->GetDefaultObject<UActor>()->bCollideWhenPlacing();
-	if (bCollideWorld || bCollideWhenPlacing)
+	if (!remoteOwned && (bCollideWorld || bCollideWhenPlacing))
 	{
 		auto result = CheckLocation(location, radius, height, bCollideWorld || bCollideWhenPlacing);
 		if (!result.first)
@@ -63,6 +63,13 @@ UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std
 	XLevel()->Collision.AddToCollision(actor);
 
 	actor->SetOwner(SpawnOwner.has_value() && SpawnOwner.value() ? *SpawnOwner : nullptr);
+
+	// Like UE1's SpawnActor with bRemoteOwned: on a network client the copy of a server actor is the server's proxy
+	// from the start. Without this the spawn events below ran as ROLE_Authority, so non-simulated script ran on the
+	// client too: a weapon of another player ran Inventory's state Pickup (BecomePickup made it visible, floating
+	// next to its owner), pawns ran their server-only PostBeginPlay, and so on.
+	if (remoteOwned && actor->RemoteRole() != ROLE_None)
+		std::swap(actor->Role(), actor->RemoteRole());
 
 	if (Level()->bBegunPlay())
 	{

@@ -1800,9 +1800,7 @@ void RemoteConnection::HandleActorBunch(const uint8_t* packetData, int packetSiz
 
 			if (!engine || !engine->LevelInfo)
 				return;
-			actor = engine->LevelInfo->Spawn(spawnClass, std::nullopt, std::nullopt, location, Rotator(0, 0, 0));
-			if (actor && actor->RemoteRole() != ROLE_None)
-				std::swap(actor->Role(), actor->RemoteRole()); // the real engine's bRemoteOwned spawn: on this client the actor is the server's proxy
+			actor = engine->LevelInfo->Spawn(spawnClass, std::nullopt, std::nullopt, location, Rotator(0, 0, 0), /*remoteOwned=*/true);
 			if (!actor)
 			{
 				if (DebugNet())

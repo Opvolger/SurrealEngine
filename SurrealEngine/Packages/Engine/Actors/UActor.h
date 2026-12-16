@@ -379,7 +379,9 @@ class UActor : public UObject
 public:
 	using UObject::UObject;
 
-	UActor* Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation);
+	// remoteOwned: a network client creates its copy of a server actor (UE1's bRemoteOwned). Role and RemoteRole are
+	// swapped before the spawn events run, so only simulated script runs on it, and the location is taken as is.
+	UActor* Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation, bool remoteOwned = false);
 	bool Destroy();
 	void InitBase();
 
