@@ -1324,3 +1324,55 @@ endif()
 install(TARGETS SurrealEngine RUNTIME DESTINATION bin BUNDLE DESTINATION app)
 install(TARGETS SurrealEditor RUNTIME DESTINATION bin BUNDLE DESTINATION app)
 install(TARGETS SurrealDebugger RUNTIME DESTINATION bin)
+
+# Linux packages: 'cmake --install' or 'cpack -G DEB' / 'cpack -G RPM' in the build directory (see Docs/Building.md).
+# The architecture of the package (amd64, arm64, riscv64, ...) is the one of the build machine.
+if(UNIX AND NOT APPLE AND NOT HAIKU)
+	include(GNUInstallDirs)
+
+	# libSurrealVideo is private to the engine: it goes next to nothing else, and the executables find it by their RPATH
+	set(SURREAL_PRIVATE_LIBDIR ${CMAKE_INSTALL_LIBDIR}/surrealengine)
+	install(TARGETS SurrealVideo LIBRARY DESTINATION ${SURREAL_PRIVATE_LIBDIR})
+	set_target_properties(SurrealEngine SurrealEditor SurrealDebugger PROPERTIES INSTALL_RPATH "$ORIGIN/../${SURREAL_PRIVATE_LIBDIR}")
+
+	# WidgetResourceData.cpp looks for the resources next to the executable and in /usr/share/surrealengine
+	install(FILES ${CMAKE_BINARY_DIR}/SurrealEngine.pk3 DESTINATION ${CMAKE_INSTALL_DATADIR}/surrealengine)
+	install(FILES Packaging/linux/surrealengine.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+	install(FILES Assets/surreal-engine-icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME surrealengine.svg)
+	install(FILES LICENSE.md README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
+	# Version: date and git commit of the source, e.g. 0~git20261217.1a2b3c4d
+	find_package(Git QUIET)
+	set(SURREAL_GIT_HASH "unknown")
+	set(SURREAL_GIT_DATE "00000000")
+	if(GIT_FOUND)
+		execute_process(COMMAND ${GIT_EXECUTABLE} log -1 --format=%h WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} OUTPUT_VARIABLE SURREAL_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		execute_process(COMMAND ${GIT_EXECUTABLE} log -1 --format=%cd --date=format:%Y%m%d WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} OUTPUT_VARIABLE SURREAL_GIT_DATE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+	endif()
+
+	set(CPACK_PACKAGE_NAME "surrealengine")
+	set(CPACK_PACKAGE_VERSION "0~git${SURREAL_GIT_DATE}.${SURREAL_GIT_HASH}")
+	set(CPACK_PACKAGE_VENDOR "Surreal Engine")
+	set(CPACK_PACKAGE_CONTACT "Surreal Engine <https://github.com/dpjudas/SurrealEngine>")
+	set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Reimplementation of Unreal Engine 1 (Unreal, Unreal Tournament, Deus Ex)")
+	set(CPACK_PACKAGE_DESCRIPTION "Surreal Engine plays Unreal Engine 1 games with the game files of your own copy of the game.")
+	set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/dpjudas/SurrealEngine")
+	set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+	set(CPACK_STRIP_FILES ON)
+
+	set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+	set(CPACK_DEBIAN_PACKAGE_SECTION "games")
+	find_program(DPKG_SHLIBDEPS dpkg-shlibdeps)
+	if(DPKG_SHLIBDEPS)
+		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON) # the shared libraries the binaries need become package dependencies
+	endif()
+
+	set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+	set(CPACK_RPM_PACKAGE_LICENSE "BSD-3-Clause AND MIT")
+	set(CPACK_RPM_PACKAGE_GROUP "Amusements/Games")
+	set(CPACK_RPM_PACKAGE_AUTOREQ ON) # rpmbuild finds the shared libraries the binaries need
+	set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION /usr/share/applications /usr/share/icons /usr/share/icons/hicolor /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps /usr/lib64 /usr/lib)
+
+	set(CPACK_GENERATOR "DEB;RPM")
+	include(CPack)
+endif()

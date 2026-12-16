@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Surreal Engine
+GenericName=Unreal Engine 1 game launcher
+Comment=Play Unreal, Unreal Tournament and Deus Ex with your own game files
+Exec=SurrealEngine
+Icon=surrealengine
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=Unreal;UT99;Tournament;Deus Ex;

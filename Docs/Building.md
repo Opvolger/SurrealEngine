@@ -50,6 +50,18 @@ Once you've installed all prerequisites, enter these commands in the given order
 
 When compilation is successfully finished, `build` folder should contain these 3 executables: `SurrealEngine`, `SurrealEditor` and `SurrealDebugger`
 
+### Making a .deb or .rpm package
+
+From the `build` folder, after the build:
+
+    cpack -G DEB    # Debian, Ubuntu (needs dpkg-dev for the package dependencies)
+    cpack -G RPM    # Fedora, openSUSE (needs rpm-build)
+
+The package is made for the processor of the build machine (amd64, arm64, riscv64, ...), and its dependencies are the
+shared libraries that the build uses. It installs `SurrealEngine`, `SurrealEditor` and `SurrealDebugger` in `/usr/bin`,
+the resources in `/usr/share/surrealengine` and a menu entry. Install it with `sudo apt install ./surrealengine_*.deb`
+or `sudo dnf install ./surrealengine-*.rpm`.
+
 ## Haiku
 
 Use CMake to build the project. Haiku has no ALSA/OSS/D-Bus and no Vulkan driver, so
