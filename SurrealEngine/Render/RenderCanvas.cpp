@@ -96,6 +96,11 @@ void RenderSubsystem::RenderOverlays()
 	Device->SetSceneNode(&Canvas.Frame);
 	if (engine->viewport->Actor())
 	{
+		// URender::DrawWorld clears the depth buffer after the world and before the overlays. The weapon of the
+		// player is drawn as an overlay, so without this a wall near the camera hides the weapon (or the weapon
+		// shows up inside the wall).
+		Device->ClearZ();
+
 		if (engine->LaunchInfo.ue1Version > 219)
 		{
 			CallEvent(engine->viewport->Actor(), EventName::RenderOverlays, { ExpressionValue::ObjectValue(engine->canvas) });
