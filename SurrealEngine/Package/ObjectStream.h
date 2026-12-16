@@ -88,6 +88,24 @@ public:
 		if (GetVersion() >= 64)
 		{
 			int len = ReadIndex();
+			if (len < 0 && len >= -(1024 * 1024))
+			{
+				// A negative count is the number of 16-bit code units, the terminating null included: the form
+				// an editor writes for a string with a character above 127. The engine keeps strings as single
+				// bytes (Latin-1, as UE1 does), so a character above 255 becomes '?'.
+				std::string s;
+				s.reserve(-len);
+				uint16_t last = 0;
+				for (int i = 0; i < -len; i++)
+				{
+					last = ReadUInt16();
+					s.push_back(last < 256 ? (char)last : '?');
+				}
+				if (last != 0)
+					Exception::Throw("ObjectStream::ReadString: Unterminated Unicode string in " + package->GetPackageName().ToString());
+				s.pop_back();
+				return s;
+			}
 			if (len < 0 || len > 1024 * 1024)
 				Exception::Throw("ObjectStream::ReadString: Invalid size in " + package->GetPackageName().ToString());
 			Array<char> s;
