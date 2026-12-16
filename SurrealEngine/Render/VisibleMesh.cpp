@@ -4,6 +4,9 @@
 #include "VisibleFrame.h"
 #include "RenderSubsystem.h"
 #include "RenderDevice/RenderDevice.h"
+#include "Packages/Core/UClass.h"
+#include "Packages/Engine/Resources/UPalette.h"
+#include "Packages/Engine/Resources/Textures/UTexture.h"
 #include "Engine.h"
 #include "VM/Frame.h"
 #include "Packages/Engine/Actors/Pawn/UPawn.h"
@@ -108,6 +111,9 @@ bool VisibleMesh::DrawMesh(VisibleFrame* frame, UActor* actor, UActor* lightLoca
 		vertexOffsets[1] = clamp(animSource->TweenFromAnimFrame.Frame1, 0, mesh->AnimFrames - 1) * mesh->FrameVerts;
 		vertexOffsets[2] = clamp(seq->StartFrame, 0, mesh->AnimFrames - 1) * mesh->FrameVerts;
 	}
+
+	if (actor->bParticles())
+		return DrawParticles(frame, actor, mesh, ObjectToWorld, vertexOffsets, t0, t1, translucentPass);
 
 	if (auto lodmesh = UObject::TryCast<ULodMesh>(mesh))
 	{
@@ -336,6 +342,57 @@ bool VisibleMesh::DrawMeshFaces(VisibleFrame* frame, UActor* actor, UActor* ligh
 	VertexLight vertexLight;
 	lightsys->InitVertexLight(vertexLight, lightLocationActor, zoneActor, vec4((ObjectToWorld * (mesh->BoundingSphere.xyz(), 1.0f)).xyz(), mesh->BoundingSphere.z * scale));
 
+	// SE_DEBUG_DRAWCLASS=RocketMk2,UT_Grenade: log what a mesh of these classes is drawn with (a few times per actor).
+	static const std::string debugDrawClasses = std::getenv("SE_DEBUG_DRAWCLASS") ? std::string(",") + std::getenv("SE_DEBUG_DRAWCLASS") + "," : std::string();
+	if (!debugDrawClasses.empty() && debugDrawClasses.find("," + actor->Class->Name.ToString() + ",") != std::string::npos)
+	{
+		static std::map<UActor*, int> drawLogs;
+		if (drawLogs[actor]++ < 3)
+		{
+			std::string texNames;
+			for (size_t i = 0; i < mesh->Textures.size() && i < engine->render->Mesh.textures.size(); i++)
+				texNames += " tex" + std::to_string(i) + "=" + (engine->render->Mesh.textures[i] ? engine->render->Mesh.textures[i]->Name.ToString() : std::string("None"));
+			for (const MeshDrawRange& r : mesh->Buffers.DrawRanges)
+				texNames += " range(tex" + std::to_string(r.TextureIndex) + " flags=0x" + [](uint32_t v) { char b[16]; snprintf(b, sizeof(b), "%x", v); return std::string(b); }(r.PolyFlags) + ")";
+			static std::set<UMesh*> dumpedMeshes;
+			if (std::getenv("SE_DEBUG_MESHDUMP") && dumpedMeshes.insert(mesh).second)
+			{
+				// One line per triangle of the first animation frame: texture slot, face normal, centre, the texel at the
+				// triangle's mean UV and that texel's palette colour - shows which part of the skin each face shows.
+				for (const MeshDrawRange& r : mesh->Buffers.DrawRanges)
+				{
+					UTexture* t = (r.TextureIndex >= 0 && r.TextureIndex < (int)engine->render->Mesh.textures.size()) ? engine->render->Mesh.textures[r.TextureIndex] : nullptr;
+					for (uint32_t v = r.Start; v + 2 < r.Start + r.Count; v += 3)
+					{
+						const MeshVertex& a = mesh->Buffers.FrameVertices[v];
+						const MeshVertex& b = mesh->Buffers.FrameVertices[v + 1];
+						const MeshVertex& c = mesh->Buffers.FrameVertices[v + 2];
+						vec3 n = normalize(cross(b.Point - a.Point, c.Point - a.Point));
+						vec3 centre = (a.Point + b.Point + c.Point) * (1.0f / 3.0f);
+						vec2 uv = (a.UV + b.UV + c.UV) * (1.0f / 3.0f);
+						int texel = -1; uint32_t colour = 0;
+						if (t && !t->UsedMipmaps.empty() && t->UsedFormat == TextureFormat::P8)
+						{
+							const UnrealMipmap& m = t->UsedMipmaps.front();
+							int x = clamp((int)(uv.x * m.Width), 0, m.Width - 1), y = clamp((int)(uv.y * m.Height), 0, m.Height - 1);
+							texel = m.Data[y * m.Width + x];
+							if (t->Palette() && texel < (int)t->Palette()->Colors.size())
+								colour = t->Palette()->Colors[texel];
+						}
+						fprintf(stderr, "[Mesh] %s tex%d flags=0x%x n=(%.2f,%.2f,%.2f) c=(%.1f,%.1f,%.1f) uv=(%.3f,%.3f) texel=%d colour=%08x\n", mesh->Name.ToString().c_str(),
+							r.TextureIndex, r.PolyFlags, n.x, n.y, n.z, centre.x, centre.y, centre.z, uv.x, uv.y, texel, colour);
+					}
+				}
+			}
+			vec3 sample = vertexLight.GetVertexLight(actor->Location(), vec3(0.0f, 0.0f, 1.0f), (polyFlags & PF_Unlit) != 0, false);
+			fprintf(stderr, "[Draw] %s %s role=%d bUnlit=%d style=%d polyFlags=0x%x zone=%d ScaleGlow=%.2f AmbientGlow=%d Fatness=%d DrawScale=%.3f seq=%s frame=%.3f tweenT=%.2f light=(%.2f,%.2f,%.2f) Skin=%s Texture=%s%s\n",
+				actor->Class->Name.ToString().c_str(), actor->Name.ToString().c_str(), (int)actor->Role(), (int)actor->bUnlit(), (int)actor->Style(), polyFlags,
+				(int)actor->Region().ZoneNumber, actor->ScaleGlow(), (int)actor->AmbientGlow(), (int)actor->Fatness(), actor->DrawScale(),
+				actor->AnimSequence().ToString().c_str(), actor->AnimFrame(), actor->TweenFromAnimFrame.T, sample.x, sample.y, sample.z,
+				actor->Skin() ? actor->Skin()->Name.ToString().c_str() : "None", actor->Texture() ? actor->Texture()->Name.ToString().c_str() : "None", texNames.c_str());
+		}
+	}
+
 	mat3 rotmat = mat3(frame->Frame.WorldToView * frame->Frame.ObjectToWorld);
 
 	GouraudVertex* points = engine->render->GetTempGouraudVertexBuffer(mesh->Buffers.FrameSize);
@@ -522,4 +579,91 @@ void VisibleMesh::DrawDebugInfo(VisibleFrame* frame, UActor* actor)
 			start = end;
 		}
 	}
+}
+
+// A mesh with bParticles (UT's smoke trails, smoke columns and similar effects) is not drawn as triangles: every vertex
+// of the current animation frame becomes a sprite facing the camera. With bRandomFrame each vertex takes
+// MultiSkins[ceil(i/3) % 8] and is skipped while that skin is None (UTSmokeTrail clears them one by one to fade
+// out); otherwise every vertex shows the actor's (animated) Texture. Sized and styled like an ordinary sprite.
+bool VisibleMesh::DrawParticles(VisibleFrame* frame, UActor* actor, UMesh* mesh, const mat4& ObjectToWorld, const int* vertexOffsets, float t0, float t1, bool translucentPass)
+{
+	int style = actor->Style();
+	bool translucent = (style == STY_Translucent || style == STY_Modulated);
+	if (translucent != translucentPass)
+		return translucent; // drawn in the translucent pass, after the opaque geometry
+
+	int numVerts = mesh->FrameVerts;
+	if (numVerts <= 0 || mesh->Verts.empty())
+		return false;
+
+	float drawscale = actor->DrawScale() * 0.5f;
+	vec3 color = clamp(actor->ScaleGlow(), 0.0f, 1.0f);
+
+	for (int i = 0; i < numVerts; i++)
+	{
+		UTexture* texture = actor->bRandomFrame() ? actor->GetMultiskin((int)std::ceil(i / 3.0f) % 8) : actor->Texture();
+		if (!texture)
+			continue;
+		engine->render->UpdateTexture(texture);
+		texture = texture->GetAnimTexture();
+		if (!texture || texture->UsedMipmaps.empty())
+			continue;
+		engine->render->UpdateTexture(texture);
+
+		auto vert = [&](int offset) -> vec3
+		{
+			size_t index = (size_t)(offset + i);
+			return index < mesh->Verts.size() ? mesh->Verts[index] : vec3(0.0f);
+		};
+		vec3 point = mix(vert(vertexOffsets[0]), vert(vertexOffsets[1]), t0);
+		if (t1 != 0.0f)
+			point = mix(point, vert(vertexOffsets[2]), t1);
+		vec3 location = (ObjectToWorld * vec4(point, 1.0f)).xyz();
+
+		TextureInfo texinfo;
+		texinfo.Texture = texture;
+		texinfo.CacheID = (uint64_t)(ptrdiff_t)texture;
+		texinfo.Format = texture->UsedFormat;
+		texinfo.Mips = texture->UsedMipmaps.data();
+		texinfo.NumMips = (int)texture->UsedMipmaps.size();
+		texinfo.USize = texture->USize();
+		texinfo.VSize = texture->VSize();
+		if (texture->Palette())
+			texinfo.Palette = (TextureColor*)texture->Palette()->Colors.data();
+
+		uint32_t renderflags = PF_TwoSided;
+		if (style == STY_Translucent)
+			renderflags |= PF_Translucent;
+		else if (style == STY_Modulated)
+			renderflags |= PF_Modulated;
+		if (actor->bNoSmooth())
+			renderflags |= PF_NoSmooth;
+		if (texture->bMasked())
+			renderflags |= PF_Masked;
+		renderflags |= texture->PolyFlags();
+		if (renderflags & PF_Invisible)
+			continue;
+
+		float texwidth = (float)texture->UsedMipmaps.front().Width;
+		float texheight = (float)texture->UsedMipmaps.front().Height;
+		vec3 sideAxis = frame->ViewRotation.YAxis * (texwidth * drawscale);
+		vec3 upAxis = frame->ViewRotation.ZAxis * (texheight * drawscale);
+
+		GouraudVertex vertices[4];
+		vertices[0].Point = location - sideAxis - upAxis;
+		vertices[0].UV = { 0.0f, 0.0f };
+		vertices[1].Point = location + sideAxis - upAxis;
+		vertices[1].UV = { texwidth, 0.0f };
+		vertices[2].Point = location + sideAxis + upAxis;
+		vertices[2].UV = { texwidth, texheight };
+		vertices[3].Point = location - sideAxis + upAxis;
+		vertices[3].UV = { 0.0f, texheight };
+		for (GouraudVertex& v : vertices)
+		{
+			v.Light = color;
+			v.Fog = vec4(0.0f);
+		}
+		frame->Device->DrawGouraudPolygon(texinfo, vertices, 4, renderflags);
+	}
+	return false;
 }

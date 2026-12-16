@@ -36,6 +36,7 @@ private:
 	bool DrawMeshFaces(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, UMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, const MeshLayerInfo* layers, int numLayers, bool translucentPass);
 	bool DrawSkeletalMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass);
 	void SetupTextures(UActor* actor, UMesh* mesh, bool isLodMesh);
+	bool DrawParticles(VisibleFrame* frame, UActor* actor, UMesh* mesh, const mat4& ObjectToWorld, const int* vertexOffsets, float t0, float t1, bool translucentPass);
 	void FindAttachmentPoints(ULodMesh* mesh, const mat4& ObjectToWorld, const int* vertexOffsets, float t0, float t1);
 
 	Array<vec3> attachmentTris;
