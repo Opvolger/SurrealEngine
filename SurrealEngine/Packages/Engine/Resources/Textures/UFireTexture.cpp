@@ -68,6 +68,28 @@ void UFireTexture::UpdateFrame()
 			bool canEmit = sparks.size() + Particles.size() < (size_t)SparksLimit();
 			switch (spark.Type)
 			{
+			case ESpark::Gametes: // Random cloud of straight moving sparks (the cross on the health packs)
+			{
+				SetPixel(pixels, spark.X, spark.Y, width, height, spark.Heat);
+				if (canEmit)
+				{
+					float angle = radians((spark.Gametes.Direction + RandomByteValue() / 16.0f) * (360.0f / 256));
+					float speed = 0.5f + RandomByteValue() * (0.5f / 255.0f);
+					SparkParticle particle;
+					particle.Type = SparkParticleType::Line;
+					particle.Line.X = spark.X + 0.5f;
+					particle.Line.Y = spark.Y + 0.5f;
+					particle.Line.SpeedX = std::cos(angle) * speed;
+					particle.Line.SpeedY = std::sin(angle) * speed;
+					// The moving sparks are drawn cooler than the spark itself: tuned so the
+					// health pack cross matches UT 469 (an even blue with a few bright specks)
+					particle.Line.Heat = (uint8_t)(spark.Heat * 200 / 255);
+					particle.Line.Age = std::max((int)spark.Gametes.Lifetime, 1);
+					Particles.push_back(particle);
+				}
+				spark.Gametes.Direction += 16;
+				break;
+			}
 			default: // Always create some output as otherwise textures might completely disappear
 			case ESpark::Eels: // This is the amp powerup effect
 			case ESpark::Sparkle: // Intro fire effect
@@ -295,6 +317,26 @@ void UFireTexture::UpdateFrame()
 
 					particle.Drift.X += particle.Drift.SpeedX;
 					particle.Drift.Y += particle.Drift.SpeedY;
+				}
+				else
+				{
+					particle = Particles.back();
+					Particles.pop_back();
+				}
+				break;
+			}
+			case SparkParticleType::Line:
+			{
+				particle.Line.Age--;
+				if (particle.Line.Age > 0)
+				{
+					int x = (int)std::floor(particle.Line.X);
+					int y = (int)std::floor(particle.Line.Y);
+					x = ((x % width) + width) % width;
+					y = ((y % height) + height) % height;
+					SetPixel(pixels, x, y, width, height, particle.Line.Heat);
+					particle.Line.X += particle.Line.SpeedX;
+					particle.Line.Y += particle.Line.SpeedY;
 				}
 				else
 				{

@@ -61,6 +61,7 @@ struct Spark
 		struct { uint8_t A, B, C, D; } Blaze;
 		struct { uint8_t A, B, Age, D; } BlazeLeftRight;
 		struct { uint8_t A, B, Radius, Frequency; } SphereLightning;
+		struct { uint8_t Direction, B, Lifetime, D; } Gametes;
 	};
 };
 
@@ -69,6 +70,7 @@ enum class SparkParticleType
 	Twirl,
 	Drift,
 	DriftGravity,
+	Line,
 };
 
 struct SparkParticle
@@ -79,6 +81,7 @@ struct SparkParticle
 		struct { float X, Y, Angle, RotSpeed; uint8_t Heat, Age; } Twirl;
 		struct { float X, Y, SpeedX, SpeedY; int Heat, HeatDecay; } Drift;
 		struct { float X, Y, SpeedX, SpeedY; uint8_t Heat, Age; } DriftGravity;
+		struct { float X, Y, SpeedX, SpeedY; uint8_t Heat, Age; } Line;
 	};
 };
 
