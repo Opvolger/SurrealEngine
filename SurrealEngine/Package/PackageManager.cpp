@@ -458,6 +458,23 @@ void PackageManager::ScanForMaps()
 	}
 }
 
+// The number of times a package file was saved (the generation list in its header), or -1 if it can't be read
+static int ReadGenerationCount(const std::string& filename)
+{
+	FILE* file = fopen(filename.c_str(), "rb");
+	if (!file)
+		return -1;
+	uint8_t header[56];
+	size_t got = fread(header, 1, sizeof(header), file);
+	fclose(file);
+	uint32_t tag = header[0] | (header[1] << 8) | (header[2] << 16) | ((uint32_t)header[3] << 24);
+	uint16_t version = header[4] | (header[5] << 8);
+	if (got != sizeof(header) || tag != 0x9E2A83C1 || version < 68)
+		return -1;
+	// Tag, version, license, flags, name/export/import count and offset (36 bytes), the GUID (16), then the generation count
+	return (int)(header[52] | (header[53] << 8) | (header[54] << 16) | ((uint32_t)header[55] << 24));
+}
+
 void PackageManager::ScanFolder(const std::string& packagedir, const std::string& search)
 {
 	const auto packageDirPath = fs::path(packagedir);
@@ -495,11 +512,19 @@ void PackageManager::ScanFolder(const std::string& packagedir, const std::string
 					// Package names are case-insensitive, but a case-sensitive file system can hold two files that
 					// differ only in case (e.g. the CD's BotPack.u next to the patch's Botpack.u). Which one the
 					// directory listing returns first is arbitrary, and the stale one makes every network object
-					// index wrong, so keep the most recently written file.
-					std::error_code ec;
-					auto existingTime = fs::last_write_time(it->second, ec);
-					auto thisTime = fs::last_write_time(dir_entry.path(), ec);
-					if (!ec && thisTime > existingTime)
+					// index wrong. Keep the newest version of the package: the one saved the most times (the
+					// generation count in its header). The write time is no guide: an old copy can be written later.
+					int existingGenerations = ReadGenerationCount(it->second);
+					int thisGenerations = ReadGenerationCount(dir_entry.path().string());
+					bool replace = thisGenerations > existingGenerations;
+					if (thisGenerations == existingGenerations)
+					{
+						std::error_code ec;
+						auto existingTime = fs::last_write_time(it->second, ec);
+						auto thisTime = fs::last_write_time(dir_entry.path(), ec);
+						replace = !ec && thisTime > existingTime;
+					}
+					if (replace)
 						it->second = (packageDirPath / dir_entry.path().filename()).string();
 				}
 			}

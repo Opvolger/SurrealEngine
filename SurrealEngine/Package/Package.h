@@ -74,6 +74,8 @@ public:
 	// exactly as UPackageMap::Compute does - and the fallback is the export count stored in the file,
 	// never GetExportCount(), because ReadTables() appends stub exports for native classes (e.g. +43
 	// for Engine, +25 for Core) that the server's copy of the package doesn't have.
+	int GetGenerationCount() const { return (int)Generations.size(); }
+
 	int GetExportCountForGeneration(int remoteGeneration) const
 	{
 		int localGeneration = (int)Generations.size();

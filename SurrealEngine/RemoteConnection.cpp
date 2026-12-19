@@ -954,6 +954,14 @@ bool RemoteConnection::ResolvePackageMap()
 						entry.packageName.c_str(), localGuidHex, entry.guidHex.c_str());
 			}
 		}
+		// The server's copy was saved more often than ours: we can't know how many objects its generation has,
+		// and every object index after this package will be wrong (players with the wrong skins, ...)
+		// (A package file from before generation lists has none: its full export table is all there is.)
+		if (entry.package->GetGenerationCount() > 0 && (int)entry.remoteGeneration > entry.package->GetGenerationCount())
+			fprintf(stderr, "[Net] RemoteConnection: WARNING - the server uses generation %d of \"%s\", but the local copy (%s) only has %d: "
+				"it is an older version of the package, so object indices from the server will not line up\n",
+				(int)entry.remoteGeneration, entry.packageName.c_str(), entry.package->GetPackageFilePath().c_str(), entry.package->GetGenerationCount());
+
 		entry.nameBase = nameBase;
 		entry.nameCount = entry.package->GetNameCountForGeneration((int)entry.remoteGeneration);
 		nameBase += entry.nameCount;
