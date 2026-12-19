@@ -644,11 +644,28 @@ void WaylandDisplayWindow::CreateGLContext()
 	if (!eglBindAPI(EGL_OPENGL_API))
 		throw std::runtime_error("EGL cannot bind to OpenGL API");
 
-	EGLConfig config;
-	EGLint config_count;
+	EGLConfig configs[64];
+	EGLint config_count = 0;
 
-	if (!eglChooseConfig(m_EGLDisplay, confAttrs, &config, 1, &config_count) || config_count != 1)
+	if (!eglChooseConfig(m_EGLDisplay, confAttrs, configs, 64, &config_count) || config_count < 1)
 		throw std::runtime_error("Cannot choose EGL config. Error code: " + std::to_string(eglGetError()));
+
+	// eglChooseConfig sorts deeper colour buffers first, so the first match can be a 10 bit
+	// (XRGB2101010) config. Prefer exactly 8 bits per channel: compositors and display planes
+	// handle XRGB8888 best (direct scanout instead of a copy per frame).
+	EGLConfig config = configs[0];
+	for (EGLint i = 0; i < config_count; i++)
+	{
+		EGLint r = 0, g = 0, b = 0;
+		eglGetConfigAttrib(m_EGLDisplay, configs[i], EGL_RED_SIZE, &r);
+		eglGetConfigAttrib(m_EGLDisplay, configs[i], EGL_GREEN_SIZE, &g);
+		eglGetConfigAttrib(m_EGLDisplay, configs[i], EGL_BLUE_SIZE, &b);
+		if (r == 8 && g == 8 && b == 8)
+		{
+			config = configs[i];
+			break;
+		}
+	}
 
 	m_EGLContext = eglCreateContext(m_EGLDisplay, config, EGL_NO_CONTEXT, ctxAttrs);
 	if (m_EGLContext == EGL_NO_CONTEXT)
