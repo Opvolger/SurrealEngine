@@ -55,15 +55,21 @@ GLCachedTexture* GLTextureManager::GetFromCache(int masked, uint64_t cacheID)
 
 void GLTextureManager::UpdateTextureRect(TextureInfo* info, int x, int y, int w, int h)
 {
-	GLCachedTexture* tex = GetFromCache(0, info->CacheID);
-	if (tex)
+	bool updated = false;
+	for (int index : { 0, 2 })
 	{
-		renderer->Uploads->UploadTextureRect(tex, *info, x, y, w, h);
-		info->bRealtimeChanged = 0;
+		GLCachedTexture* tex = GetFromCache(index, info->CacheID);
+		if (tex)
+		{
+			renderer->Uploads->UploadTextureRect(tex, *info, x, y, w, h);
+			updated = true;
+		}
 	}
+	if (updated)
+		info->bRealtimeChanged = 0;
 }
 
-GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked)
+GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked, bool raw)
 {
 	if (!info)
 		return GetNullTexture();
@@ -74,12 +80,14 @@ GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked)
 	if (info->Format != TextureFormat::P8)
 		masked = false;
 
-	GLCachedTexture* tex = GetFromCache((int)masked, info->CacheID);
+	int index = (int)masked + (raw ? 2 : 0);
+	GLCachedTexture* tex = GetFromCache(index, info->CacheID);
 	if (!tex)
 	{
-		std::unique_ptr<GLCachedTexture>& tex2 = TextureCache[(int)masked][info->CacheID];
+		std::unique_ptr<GLCachedTexture>& tex2 = TextureCache[index][info->CacheID];
 		tex2.reset(new GLCachedTexture());
 		tex = tex2.get();
+		tex->Raw = raw;
 
 		renderer->Uploads->UploadTexture(tex, *info, masked);
 #ifdef __HAIKU__
@@ -126,6 +134,7 @@ void GLTextureManager::ClearCache()
 GLCachedTexture* GLTextureManager::CreateNullTexture()
 {
 	NullTexture.reset(new GLCachedTexture());
+	NullTexture->DarkClamped = true; // white stays white
 	uint32_t white = 0xffffffff;
 	NullTexture->Texture = std::make_shared<GLTexture2D>();
 	glBindTexture(GL_TEXTURE_2D, NullTexture->Texture->Handle);

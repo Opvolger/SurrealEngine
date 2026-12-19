@@ -1,6 +1,8 @@
 
 #include "Precomp.h"
 #include "GLTextureUploader.h"
+#include <cstring>
+#include <cstdlib>
 #include "Packages/Engine/Resources/Textures/UTexture.h"
 #include "RenderDevice/RenderDevice.h"
 #include <map>
@@ -22,7 +24,14 @@ GLTextureUploader* GLTextureUploader::GetUploader(TextureFormat format)
 		Uploaders[TextureFormat::BC1].reset(new GLTextureUploader_4x4Block(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 0, 0, 8)); // To do: GL_COMPRESSED_RGB_S3TC_DXT1_EXT and also needs different upload
 		Uploaders[TextureFormat::RGB8].reset(new GLTextureUploader_RGB8());
 		Uploaders[TextureFormat::BGRA8].reset(new GLTextureUploader_Simple(GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE, 4));
-		Uploaders[TextureFormat::RGBA32_F].reset(new GLTextureUploader_Simple(GL_RGBA32F, GL_RGBA, GL_FLOAT, 16));
+		// Stored as half floats: these are the lightmaps and fogmaps (0-1). Not every GPU can filter 32-bit float
+		// textures (PowerVR can't), and then the driver filters them in the shader at a high cost per pixel.
+		// On the PowerVR they are stored as RGBA8 (SE_GL_LIGHTMAP_BITS=16 keeps half floats): the shader clamps
+		// them to 0-1 anyway, and half floats double the texture bandwidth of the most sampled textures in a scene.
+		if (LightmapsAsRGBA8())
+			Uploaders[TextureFormat::RGBA32_F].reset(new GLTextureUploader_RGBA32F_To_RGBA8());
+		else
+			Uploaders[TextureFormat::RGBA32_F].reset(new GLTextureUploader_Simple(GL_RGBA16F, GL_RGBA, GL_FLOAT, 16));
 	}
 
 	auto it = Uploaders.find(format);
@@ -369,5 +378,41 @@ void GLTextureUploader_2DBlock::UploadRect(void* d, UnrealMipmap* mip, int x, in
 		memcpy(dst, src, size);
 		dst += size;
 		src += pitch;
+	}
+}
+
+/////////////////////////////////////////////////////////////////////////////
+
+bool GLTextureUploader::LightmapsAsRGBA8()
+{
+	static const int lightmapBits = []() {
+		const char* env = std::getenv("SE_GL_LIGHTMAP_BITS");
+		if (env)
+			return std::atoi(env);
+		const char* renderer = (const char*)glGetString(GL_RENDERER);
+		return (renderer && (strstr(renderer, "PowerVR") || strstr(renderer, "powervr"))) ? 8 : 16;
+	}();
+	return lightmapBits == 8;
+}
+
+int GLTextureUploader_RGBA32F_To_RGBA8::GetUploadSize(int x, int y, int w, int h)
+{
+	return w * h * 4;
+}
+
+void GLTextureUploader_RGBA32F_To_RGBA8::UploadRect(void* d, UnrealMipmap* mip, int x, int y, int w, int h, TextureColor* palette, bool masked)
+{
+	const float* src = (const float*)mip->Data.data() + (x + (size_t)y * mip->Width) * 4;
+	uint8_t* dst = (uint8_t*)d;
+	for (int i = 0; i < h; i++)
+	{
+		for (int j = 0; j < w * 4; j++)
+		{
+			float v = src[j];
+			v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+			dst[j] = (uint8_t)(v * 255.0f + 0.5f);
+		}
+		dst += w * 4;
+		src += mip->Width * 4;
 	}
 }

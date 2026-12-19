@@ -4,6 +4,8 @@
 #include "GLRenderDevice.h"
 #include "GLCachedTexture.h"
 #include <cstdlib>
+#include <array>
+#include <cstring>
 #include <cctype>
 #include <string>
 
@@ -34,6 +36,21 @@ GLUploadManager::~GLUploadManager()
 // it: Zink (GL-over-Vulkan translation, used on Haiku but also common on Linux, e.g. as a
 // fallback or via NVK) and llvmpipe (Mesa's software rasterizer, likewise not OS-specific). So
 // detect those by GL_RENDERER at runtime instead of gating on the OS.
+static bool IsPowerVRRenderer()
+{
+	static const bool powervr = []()
+		{
+			const char* renderer = (const char*)glGetString(GL_RENDERER);
+			if (!renderer)
+				return false;
+			std::string s = renderer;
+			for (char& c : s)
+				c = (char)std::tolower((unsigned char)c);
+			return s.find("powervr") != std::string::npos;
+		}();
+	return powervr;
+}
+
 static bool ShouldForceSingleMipLevel()
 {
 	static const bool disableWorkaround = std::getenv("SE_DISABLE_MIPMAP_WORKAROUND") != nullptr;
@@ -50,6 +67,11 @@ static bool ShouldForceSingleMipLevel()
 				std::string s = renderer;
 				for (char& c : s)
 					c = (char)std::tolower((unsigned char)c);
+				// Zink on the PowerVR (Mesa's imagination driver) samples mipmapped textures correctly (checked on
+				// a VisionFive 2, Mesa 26.3), and without mipmaps every minified texture thrashes its texture cache:
+				// real mipmaps made the GPU frame of DM-Deck16 ~15% faster.
+				if (IsPowerVRRenderer())
+					return false;
 				return s.find("zink") != std::string::npos || s.find("llvmpipe") != std::string::npos;
 			}();
 		if (affectedRenderer)
@@ -63,6 +85,47 @@ static bool ShouldForceSingleMipLevel()
 	return debugNoMipmaps;
 }
 
+// On the PowerVR (where the mipmap workaround is off) masked textures keep only their first level, as they had
+// with the workaround: in the smaller mip levels the alpha of thin masked parts (lattices, grates) averages below
+// the alpha test threshold. SE_GL_MASKED_MIPMAPS=1 gives them mipmaps too.
+static bool UseSingleMipLevel(const TextureInfo& Info, bool masked)
+{
+	static const bool maskedMipmaps = std::getenv("SE_GL_MASKED_MIPMAPS") != nullptr;
+	return ShouldForceSingleMipLevel() || (masked && !maskedMipmaps && IsPowerVRRenderer());
+}
+
+// The scene shader's darkClamp, (c - 3.1/255) / (1 - 3.1/255) clamped to 0-1 on the color of the base and macro
+// textures, done on the texels at upload time instead of per pixel (it was ~12% of the GPU time of a frame on the
+// PowerVR). Filtering commutes with it except near black, where it differs by at most 3/255.
+// SE_GL_SHADER_DARKCLAMP=1 keeps it in the shader.
+static bool CanDarkClamp(GLTextureUploader* uploader)
+{
+	static const bool inShader = std::getenv("SE_GL_SHADER_DARKCLAMP") != nullptr;
+	return !inShader && uploader && uploader->GetType() == GL_UNSIGNED_BYTE && (uploader->GetFormat() == GL_RGBA || uploader->GetFormat() == GL_BGRA);
+}
+
+static void ApplyDarkClamp(void* data, size_t pixels)
+{
+	static const std::array<uint8_t, 256> lut = []() {
+		std::array<uint8_t, 256> t;
+		const float cutoff = 3.1f / 255.0f;
+		for (int i = 0; i < 256; i++)
+		{
+			float v = (i / 255.0f - cutoff) / (1.0f - cutoff);
+			v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+			t[i] = (uint8_t)(v * 255.0f + 0.5f);
+		}
+		return t;
+	}();
+	uint8_t* p = (uint8_t*)data;
+	for (size_t i = 0; i < pixels; i++, p += 4)
+	{
+		p[0] = lut[p[0]];
+		p[1] = lut[p[1]];
+		p[2] = lut[p[2]];
+	}
+}
+
 bool GLUploadManager::SupportsTextureFormat(TextureFormat Format) const
 {
 	return GLTextureUploader::GetUploader(Format);
@@ -74,7 +137,7 @@ void GLUploadManager::UploadTexture(GLCachedTexture* tex, const TextureInfo& Inf
 	int height = Info.VSize;
 	int mipcount = Info.NumMips;
 
-	if (ShouldForceSingleMipLevel())
+	if (UseSingleMipLevel(Info, masked))
 		mipcount = 1;
 
 	GLTextureUploader* uploader = GLTextureUploader::GetUploader(Info.Format);
@@ -162,8 +225,9 @@ void GLUploadManager::UploadTexture(GLCachedTexture* tex, const TextureInfo& Inf
 		glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, identitySwizzle);
 	}
 
+	tex->DarkClamped = !tex->Raw && CanDarkClamp(uploader);
 	if (uploader)
-		UploadData(tex->Texture.get(), Info, masked, uploader, tex->DummyMipmapCount, minSize);
+		UploadData(tex->Texture.get(), Info, masked, uploader, tex->DummyMipmapCount, minSize, tex->DarkClamped);
 	else
 		UploadWhite(tex->Texture.get());
 
@@ -180,8 +244,22 @@ void GLUploadManager::UploadTexture(GLCachedTexture* tex, const TextureInfo& Inf
 	// transfer/copy operation under the hood) and the shader sampling it - forcing a full
 	// pipeline stall here would mask that class of bug and confirm it.
 	static const bool debugFinishAfterUpload = std::getenv("SE_DEBUG_FINISH_AFTER_UPLOAD") != nullptr;
+	// On the PowerVR (Zink over Mesa's imagination driver) a texture with several mip levels sometimes samples black in
+	// its smaller levels when it is used soon after the upload, although the uploaded data is right: the red lattice
+	// on the crane in the UT city intro disappeared at a distance. A glFinish after such an upload fixes it, which
+	// points at missing synchronization in the driver. It only stalls when a texture is first used.
+	// SE_GL_MIP_UPLOAD_SYNC=0 turns it off, =2 does a glFlush instead.
+	static const char* mipSyncEnv = std::getenv("SE_GL_MIP_UPLOAD_SYNC");
+	static const int mipSync = mipSyncEnv ? std::atoi(mipSyncEnv) : 1;
 	if (debugFinishAfterUpload)
 		glFinish();
+	else if (mipSync && mipcount > 1 && IsPowerVRRenderer())
+	{
+		if (mipSync == 2)
+			glFlush();
+		else
+			glFinish();
+	}
 
 	renderer->Stats.Uploads++;
 }
@@ -197,6 +275,8 @@ void GLUploadManager::UploadTextureRect(GLCachedTexture* tex, const TextureInfo&
 
 	uint8_t* data = GetUploadBuffer(pixelsSize);
 	uploader->UploadRect(data, &Info.Mips[0], x, y, w, h, Info.Palette, false);
+	if (tex->DarkClamped)
+		ApplyDarkClamp(data, (size_t)w * h);
 
 	// To do: do we need this?
 	// int pitch = uploader->GetUploadSize(0, 0, w, 1);
@@ -210,9 +290,9 @@ void GLUploadManager::UploadTextureRect(GLCachedTexture* tex, const TextureInfo&
 	renderer->Stats.RectUploads++;
 }
 
-void GLUploadManager::UploadData(GLTexture2D* image, const TextureInfo& Info, bool masked, GLTextureUploader* uploader, int dummyMipmapCount, int minSize)
+void GLUploadManager::UploadData(GLTexture2D* image, const TextureInfo& Info, bool masked, GLTextureUploader* uploader, int dummyMipmapCount, int minSize, bool darkClamp)
 {
-	int numMips = ShouldForceSingleMipLevel() ? 1 : Info.NumMips;
+	int numMips = UseSingleMipLevel(Info, masked) ? 1 : Info.NumMips;
 
 	// UploadTexture() allocates storage (glTexImage2D) for every level up to its own mipcount
 	// and sets GL_TEXTURE_MAX_LEVEL to match, on the assumption every one of those levels gets
@@ -239,6 +319,8 @@ void GLUploadManager::UploadData(GLTexture2D* image, const TextureInfo& Info, bo
 
 			auto data = (uint32_t*)GetUploadBuffer(mipsize);
 			uploader->UploadRect(data, Mip, 0, 0, mipwidth, mipheight, Info.Palette, masked);
+			if (darkClamp)
+				ApplyDarkClamp(data, mipwidth * mipheight);
 
 			if (uploader->GetFormat() != 0)
 			{

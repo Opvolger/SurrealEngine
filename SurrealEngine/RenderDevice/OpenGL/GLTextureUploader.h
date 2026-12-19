@@ -22,6 +22,9 @@ public:
 
 	static GLTextureUploader* GetUploader(TextureFormat format);
 
+	// Lightmaps and fogmaps (RGBA32_F) are uploaded as RGBA8 instead of half floats
+	static bool LightmapsAsRGBA8();
+
 private:
 	GLint Internalformat;
 	GLenum Format;
@@ -92,6 +95,16 @@ public:
 
 private:
 	int BytesPerPixel;
+};
+
+// Float lightmaps/fogmaps (0-1) converted to 8 bits per channel, like the original 8-bit lightmaps.
+class GLTextureUploader_RGBA32F_To_RGBA8 : public GLTextureUploader
+{
+public:
+	GLTextureUploader_RGBA32F_To_RGBA8() : GLTextureUploader(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE) { }
+
+	int GetUploadSize(int x, int y, int w, int h) override;
+	void UploadRect(void* dst, UnrealMipmap* mip, int x, int y, int w, int h, TextureColor* palette, bool masked) override;
 };
 
 class GLTextureUploader_4x4Block : public GLTextureUploader

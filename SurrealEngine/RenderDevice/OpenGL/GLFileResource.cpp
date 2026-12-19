@@ -34,10 +34,14 @@ std::string GLFileResource::readAllText(const std::string& filename)
 			layout(location = 4) out vec2 texCoord4;
 			layout(location = 5) out vec4 color;
 			layout(location = 6) flat out uint hitIndex;
+			layout(location = 8) out float detailFade;
 
 			void main()
 			{
 				gl_Position = objectToProjection * vec4(aPosition, 1.0);
+				// Detail textures fade out between 380 and 760 units: 2 - z / 380, clamped in Scene.frag.
+				// Linear in the position, so the interpolated value is exact (it was 1 / gl_FragCoord.w per pixel).
+				detailFade = 2.0 - gl_Position.w * (1.0 / 380.0);
 				gl_ClipDistance[0] = dot(nearClip, objectToView * vec4(aPosition, 1.0));
 				gl_ClipDistance[1] = dot(portalClip, objectToView * vec4(aPosition, 1.0));
 				flags = aFlags;
@@ -58,7 +62,12 @@ std::string GLFileResource::readAllText(const std::string& filename)
 			layout(binding = 2) uniform sampler2D macro;
 			layout(binding = 3) uniform sampler2D detail;
 
+			#if defined(CONST_FLAGS)
+			layout(location = 0) flat in uint vertexFlags;
+			const uint flags = CONST_FLAGS;
+			#else
 			layout(location = 0) flat in uint flags;
+			#endif
 			// Was "centroid in" here while Scene.vert's matching output is plain "out" - that
 			// stage interface mismatch is undefined behavior per the GLSL/SPIR-V spec. Desktop
 			// GL drivers tend to tolerate it; dropping the stray qualifier is a candidate fix
@@ -71,12 +80,16 @@ std::string GLFileResource::readAllText(const std::string& filename)
 			layout(location = 5) in vec4 color;
 			layout(location = 6) flat in uint hitIndex;
 			layout(location = 7) flat in ivec4 textureBinds;
+			layout(location = 8) in float detailFade;
 
 			layout(location = 0) out vec4 outColor;
 			layout(location = 1) out uint outHitIndex;
 
 			vec4 darkClamp(vec4 c)
 			{
+				#if defined(EXP_NO_DARKCLAMP)
+				return c;
+				#endif
 				// Make all textures a little darker as some of the textures (i.e coronas) never become completely black as they should have
 				float cutoff = 3.1/255.0;
 				return vec4(clamp((c.rgb - cutoff) / (1.0 - cutoff), 0.0, 1.0), c.a);
@@ -96,6 +109,11 @@ std::string GLFileResource::readAllText(const std::string& filename)
 
 			void main()
 			{
+				#if defined(SIMPLE_SCENE)
+				outColor = texture(tex, texCoord) * color;
+				outHitIndex = hitIndex;
+				return;
+				#endif
 				// Debug escape hatch (SE_DEBUG_MAGENTA_WORLD): paint a flat, unmistakable
 				// color with no texture/lightmap sampling at all, to tell apart "nothing is
 				// being rasterized here" from "something about the sampled colors is wrong".
@@ -118,32 +136,67 @@ std::string GLFileResource::readAllText(const std::string& filename)
 				}
 
 				float actorXBlending = (flags & 32u) != 0u ? 1.5 : 1.0;
-				float oneXBlending = (flags & 64u) != 0u ? 1.0 : 2.0;
+				// 4096: the 2x is in the vertex color already
+				float oneXBlending = (flags & (64u | 4096u)) != 0u ? 1.0 : 2.0;
 
-				outColor = darkClamp(textureTex(texCoord)) * color;
+				// Textures get darkClamp at upload time (GLUploadManager); flag 1024/2048 when the base/macro texture couldn't
+				outColor = textureTex(texCoord);
+				if ((flags & 1024u) != 0u)
+					outColor = darkClamp(outColor);
+				outColor *= color;
 				outColor.rgb *= actorXBlending;
 
+				#if !defined(EXP_NO_MACRO)
 				if ((flags & 2u) != 0u) // Macro texture
+				#else
+				if (false)
+				#endif
 				{
-					outColor *= darkClamp(textureMacro(texCoord3));
+					vec4 macroColor = textureMacro(texCoord3);
+					if ((flags & 2048u) != 0u)
+						macroColor = darkClamp(macroColor);
+					outColor *= macroColor;
 				}
 
 				if ((flags & 1u) != 0u) // Lightmap
 				{
+					#if defined(EXP_NO_LIGHTMAP)
+					outColor.rgb *= oneXBlending;
+					#elif defined(EXP_NO_SAT)
+					outColor.rgb *= textureLightmap(texCoord2).rgb * oneXBlending;
+					#elif defined(LIGHTMAP_UNORM)
+					if ((flags & 4096u) != 0u)
+						outColor.rgb *= textureLightmap(texCoord2).rgb;
+					else
+						outColor.rgb *= textureLightmap(texCoord2).rgb * oneXBlending;
+					#else
 					outColor.rgb *= clamp(textureLightmap(texCoord2).rgb, 0.0, 1.0) * oneXBlending;
+					#endif
 				}
 
+				#if !defined(EXP_NO_DETAIL)
 				if ((flags & 4u) != 0u) // Detail texture
+				#else
+				if (false)
+				#endif
 				{
-					float fadedistance = 380.0f;
-					float a = clamp(2.0f - (1.0f / gl_FragCoord.w) / fadedistance, 0.0f, 1.0f);
-					vec4 detailColor = (textureDetail(texCoord4) - 0.5) * 0.8 + 1.0;
-					outColor.rgb = mix(outColor.rgb, outColor.rgb * detailColor.rgb, a);
+					// Fades out between 380 and 760 units: a = clamp(2 - z / 380).
+					// mix(c, c * ((d - 0.5) * 0.8 + 1.0), a) == c * (d * 0.8a + (1 - 0.4a)): one fmad and a mul per channel.
+					float a = clamp(detailFade, 0.0f, 1.0f);
+					#if defined(EXP_DETAIL_NOSAMPLE)
+					vec3 detail = vec3(texCoord4.x, texCoord4.y, 0.5);
+					outColor.rgb *= detail * (0.8 * a) + (1.0 - 0.4 * a);
+					#else
+					vec3 detail = textureDetail(texCoord4).rgb;
+					outColor.rgb *= detail * (0.8 * a) + (1.0 - 0.4 * a);
+					#endif
 				}
 				else if ((flags & 8u) != 0u) // Fog map
 				{
+					#if !defined(EXP_NO_FOGMAP)
 					vec4 fogcolor = textureDetail(texCoord4);
 					outColor.rgb = fogcolor.rgb + outColor.rgb * (1.0 - fogcolor.a);
+					#endif
 				}
 				else if ((flags & 16u) != 0u) // Fog color
 				{
@@ -158,7 +211,16 @@ std::string GLFileResource::readAllText(const std::string& filename)
 				if (outColor.a < 0.5) discard;
 				#endif
 
+				#if !defined(EXP_NO_SAT)
 				outColor = clamp(outColor, 0.0, 1.0);
+				#endif
+				#if defined(EXP_HEAVY)
+				// Measurement aid: a fixed chain of 32 dependent fmads per shaded fragment
+				float heavy = outColor.r;
+				for (int i = 0; i < 32; i++)
+					heavy = heavy * 0.99991 + 0.00007;
+				outColor.r = heavy;
+				#endif
 
 				outHitIndex = hitIndex;
 			}
@@ -219,7 +281,11 @@ std::string GLFileResource::readAllText(const std::string& filename)
 
 			vec3 gammaCorrect(vec3 c)
 			{
+				#if defined(GAMMA_IDENTITY)
+				return c;
+				#else
 				return pow(c, GammaCorrection.xyz);
+				#endif
 			}
 
 			#elif defined(GAMMA_MODE_XOPENGL)
@@ -297,9 +363,15 @@ std::string GLFileResource::readAllText(const std::string& filename)
 
 			void main()
 			{
+				#if defined(SIMPLE_SCENE)
+				outColor = texture(texSampler, texCoord);
+				return;
+				#endif
 				vec3 color = gammaCorrect(colorCorrect(texture(texSampler, vec2(texCoord.x, 1.0 - texCoord.y)).rgb));
 			#if defined(HDR_MODE)
 				outColor = vec4(linearHdr(color), 1.0f);
+			#elif defined(NO_DITHER)
+				outColor = vec4(color, 1.0f);
 			#else
 				outColor = vec4(dither(color), 1.0f);
 			#endif

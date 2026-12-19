@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+
 #include "RenderDevice/RenderDevice.h"
 #include "Packages/Engine/Resources/Level/UModel.h"
 #include "Packages/Engine/Resources/Textures/UTexture.h"
@@ -159,6 +161,7 @@ public:
 		std::shared_ptr<GLProgram> ShaderProgramAlphaTest;
 		std::shared_ptr<GLProgram> ShaderProgramDepthClear;
 		std::shared_ptr<GLSampler> Samplers[16];
+		std::shared_ptr<GLSampler> DetailSamplers[16]; // detail textures: their own anisotropy (SE_GL_DETAIL_ANISOTROPY)
 		ScenePipelineState Pipelines[33];
 		ScenePipelineState TilePipelines[33];
 		ScenePipelineState LinePipeline[2];
@@ -183,6 +186,11 @@ public:
 		uint32_t DetailtexSamplerMode = 0;
 		uint32_t MacrotexSamplerMode = 0;
 		float BlendConstants[4] = {};
+		// The shader flags of the vertices in this batch. When they are all the same (FlagsMixed false), the batch
+		// is drawn with a shader specialised for them (see GetSpecializedProgram).
+		uint32_t Flags = 0;
+		bool HasFlags = false;
+		bool FlagsMixed = false;
 	} Batch;
 	std::vector<DrawBatchEntry> QueuedBatches;
 	GLCachedTexture* nulltex = nullptr;
@@ -199,9 +207,9 @@ public:
 		std::shared_ptr<GLInputLayout> PPStepLayout;
 		std::shared_ptr<GLBuffer> PPStepVertexBuffer;
 		std::shared_ptr<GLFragmentShader> HitResolve;
-		std::shared_ptr<GLFragmentShader> Present[16];
+		std::shared_ptr<GLFragmentShader> Present[32];
 		std::shared_ptr<GLProgram> HitResolveProgram;
-		std::shared_ptr<GLProgram> PresentProgram[16];
+		std::shared_ptr<GLProgram> PresentProgram[32];
 		std::shared_ptr<GLBuffer> PresentConstantBuffer;
 		std::shared_ptr<GLTexture2D> DitherTexture;
 		std::shared_ptr<GLBlendState> BlendState;
@@ -312,11 +320,39 @@ private:
 		return { SceneVertices + GLSceneVertexPos, SceneIndexes + SceneIndexPos, (uint32_t)GLSceneVertexPos };
 	}
 
-	void UseVertices(size_t vcount, size_t icount)
+	// flags: the Flags value written to all of these vertices.
+	void UseVertices(size_t vcount, size_t icount, uint32_t flags)
 	{
 		GLSceneVertexPos += vcount;
 		SceneIndexPos += icount;
+		if (!Batch.HasFlags)
+		{
+			Batch.Flags = flags;
+			Batch.HasFlags = true;
+		}
+		else if (Batch.Flags != flags)
+		{
+			Batch.FlagsMixed = true;
+			static const bool logMixed = std::getenv("SE_GL_LOG_MIXED") != nullptr;
+			if (logMixed)
+			{
+				static std::set<std::pair<uint32_t, uint32_t>> seen;
+				if (seen.insert({ Batch.Flags, flags }).second)
+					fprintf(stderr, "[GLMixed] batch flags %u + %u\n", Batch.Flags, flags);
+			}
+		}
 	}
+
+	GLProgram* GetSpecializedProgram(GLProgram* program, const DrawBatchEntry& entry);
+	bool PresentFromSceneBuffer() const;
+	GLTexture2D* PresentSource() const;
+
+	// Draw the frame straight into the back buffer when the present pass would only copy it
+	// (no MSAA, bloom, render scale, gamma or color correction). SE_GL_DIRECT=0 turns it off.
+	bool CanDrawToBackBuffer() const;
+	bool DrawToBackBuffer = false;
+	void UploadSceneConstants();
+	std::map<std::pair<GLProgram*, uint32_t>, std::shared_ptr<GLProgram>> SpecializedPrograms;
 
 	int GetSettingsMultisample();
 
@@ -383,6 +419,11 @@ private:
 	bool CurrentFullscreen = 0;
 	int CurrentSizeX = 0;
 	int CurrentSizeY = 0;
+
+	// The scene is rendered at RenderScale times the window size and scaled up when presented
+	// (SE_RENDER_SCALE, e.g. 0.5): for GPUs too slow to fill the whole window.
+	float RenderScale = 1.0f;
+	float ViewportScale = 1.0f; // RenderScale while drawing into the scene buffers, 1 otherwise
 
 	int StencilRef = 0;
 };

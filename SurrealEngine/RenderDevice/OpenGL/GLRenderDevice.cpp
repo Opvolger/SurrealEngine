@@ -1,7 +1,22 @@
 
 #include "Precomp.h"
 #include "GLRenderDevice.h"
+#include <chrono>
+
+// The scene colour buffers. The scene shader clamps its output to 0-1, so RGBA8 loses nothing visible;
+// RGBA16F doubles the bandwidth and tile memory, which tile-based GPUs (PowerVR, Mali) pay for dearly.
+// HDR keeps the float format, as does SE_GL_SCENE_RGBA16F=1.
+static GLenum SceneColorFormat(bool hdr)
+{
+	static const bool useFloat = std::getenv("SE_GL_SCENE_RGBA16F") != nullptr;
+	return (hdr || useFloat) ? GL_RGBA16F : GL_RGBA8;
+}
+
+// SE_LOG_FPS: per-frame counters of what can split a render pass in the driver.
+static struct { int frames = 0, flushes = 0, emptyFlushes = 0, draws = 0, ubo = 0, uploads = 0, rectUploads = 0; double swapMs = 0.0; } glFrameCounters;
+
 #include "GLCachedTexture.h"
+#include "GLTextureUploader.h"
 #include "GLFileResource.h"
 #include "GLShutdownStep.h"
 #include "Utils/UTF16.h"
@@ -174,7 +189,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	{
 		glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, SceneBuffers.ColorBuffer->Handle);
 		SetDebugName(SceneBuffers.ColorBuffer, "SceneBuffers.ColorBuffer");
-		glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, SceneBuffers.Multisample, GL_RGBA16F, SceneBuffers.Width, SceneBuffers.Height, GL_FALSE);
+		glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, SceneBuffers.Multisample, SceneColorFormat(ActiveHdr), SceneBuffers.Width, SceneBuffers.Height, GL_FALSE);
 		glTexParameteri(GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_MAX_LEVEL, 0);
 		ThrowIfGLError("glTexStorage2DMultisample(SceneBuffers.ColorBuffer) failed");
 	}
@@ -182,7 +197,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	{
 		glBindTexture(GL_TEXTURE_2D, SceneBuffers.ColorBuffer->Handle);
 		SetDebugName(SceneBuffers.ColorBuffer, "SceneBuffers.ColorBuffer");
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, SceneBuffers.Width, SceneBuffers.Height, 0, GL_RGBA, GL_FLOAT, nullptr);
+		glTexImage2D(GL_TEXTURE_2D, 0, SceneColorFormat(ActiveHdr), SceneBuffers.Width, SceneBuffers.Height, 0, GL_RGBA, GL_FLOAT, nullptr);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 		ThrowIfGLError("glTexImage2D(SceneBuffers.ColorBuffer) failed");
 	}
@@ -233,7 +248,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	{
 		glBindTexture(GL_TEXTURE_2D, SceneBuffers.DepthBuffer->Handle);
 		SetDebugName(SceneBuffers.DepthBuffer, "SceneBuffers.DepthBuffer");
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, SceneBuffers.Width, SceneBuffers.Height, 0, GL_DEPTH_STENCIL, GL_DEPTH32F_STENCIL8, nullptr);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, SceneBuffers.Width, SceneBuffers.Height, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 		ThrowIfGLError("glTexImage2D(SceneBuffers.DepthBuffer) failed");
 	}
@@ -243,7 +258,7 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 		SceneBuffers.PPImage[i] = std::make_shared<GLTexture2D>();
 		glBindTexture(GL_TEXTURE_2D, SceneBuffers.PPImage[i]->Handle);
 		SetDebugName(SceneBuffers.PPImage[i], "SceneBuffers.PPImage");
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, SceneBuffers.Width, SceneBuffers.Height, 0, GL_RGBA, GL_FLOAT, nullptr);
+		glTexImage2D(GL_TEXTURE_2D, 0, SceneColorFormat(ActiveHdr), SceneBuffers.Width, SceneBuffers.Height, 0, GL_RGBA, GL_FLOAT, nullptr);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 		ThrowIfGLError("glTexImage2D(SceneBuffers.PPImage) failed");
 	}
@@ -252,7 +267,8 @@ void GLRenderDevice::ResizeSceneBuffers(int width, int height, int multisample)
 	glBindFramebuffer(GL_FRAMEBUFFER, SceneBuffers.Framebuffer->Handle);
 	SetDebugName(SceneBuffers.Framebuffer, "SceneBuffers.Framebuffer");
 	glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, SceneBuffers.ColorBuffer->Handle, 0);
-	glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, SceneBuffers.HitBuffer->Handle, 0);
+	if (!std::getenv("SE_GL_NO_HITBUFFER"))
+		glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, SceneBuffers.HitBuffer->Handle, 0);
 	glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, SceneBuffers.DepthBuffer->Handle, 0);
 	ThrowIfGLError("Creating SceneBuffers.Framebuffer failed");
 
@@ -372,7 +388,11 @@ void GLRenderDevice::CreateScenePass()
 				blendDesc.RenderTarget[0].DestBlend = GL_ONE_MINUS_SRC_ALPHA;
 				blendDesc.RenderTarget[0].DestBlendAlpha = GL_ONE_MINUS_SRC_ALPHA;
 				break;
-			case 3: // Hmm, is it faster to keep the blend mode enabled or to toggle it?
+			case 3: // Opaque
+				// Blending must really be off here: with blending enabled, even as ONE/ZERO, tile-based GPUs
+				// (PowerVR, Mali, Adreno) treat every opaque surface as translucent. They then shade all layers
+				// instead of only the visible one, and blend in the shader.
+				blendDesc.RenderTarget[0].BlendEnable = false;
 				blendDesc.RenderTarget[0].BlendOp = GL_FUNC_ADD;
 				blendDesc.RenderTarget[0].BlendOpAlpha = GL_FUNC_ADD;
 				blendDesc.RenderTarget[0].SrcBlend = GL_ONE;
@@ -565,13 +585,16 @@ void GLRenderDevice::CreateScenePass()
 
 void GLRenderDevice::CreateSceneSamplers()
 {
-	for (int i = 0; i < 16; i++)
+	for (int j = 0; j < 32; j++)
 	{
-		ScenePass.Samplers[i] = std::make_shared<GLSampler>();
-		glBindSampler(0, ScenePass.Samplers[i]->Handle); // We must bind it before it actually exists. So stupid!
-		SetDebugName(ScenePass.Samplers[i], "ScenePass.Samplers");
+	int i = j & 15;
+	bool detail = j >= 16;
+		auto& samplerObj = detail ? ScenePass.DetailSamplers[i] : ScenePass.Samplers[i];
+		samplerObj = std::make_shared<GLSampler>();
+		glBindSampler(0, samplerObj->Handle); // We must bind it before it actually exists. So stupid!
+		SetDebugName(samplerObj, detail ? "ScenePass.DetailSamplers" : "ScenePass.Samplers");
 
-		GLuint sampler = ScenePass.Samplers[i]->Handle;
+		GLuint sampler = samplerObj->Handle;
 
 		int dummyMipmapCount = (i >> 2) & 3;
 		GLint addressmode = (i & 2) ? GL_MIRROR_CLAMP_TO_EDGE : GL_REPEAT;
@@ -580,10 +603,31 @@ void GLRenderDevice::CreateSceneSamplers()
 		glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, (i & 1) ? GL_NEAREST : GL_LINEAR);
 		glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, (i & 1) ? GL_NEAREST : GL_LINEAR);
 #else
-		glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, (i & 1) ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
+		// SE_GL_TRILINEAR=0 / SE_GL_DETAIL_TRILINEAR=0: the nearest mip level (as UT's own renderers do by
+		// default, UseTrilinear=False). Trilinear filtering is two texture lookups on the PowerVR.
+		static const bool trilinear = []() { const char* e = std::getenv("SE_GL_TRILINEAR"); return !e || std::atoi(e) != 0; }();
+		static const bool detailTrilinear = []() { const char* e = std::getenv("SE_GL_DETAIL_TRILINEAR"); return e ? std::atoi(e) != 0 : trilinear; }();
+		GLint linearMin = (detail ? detailTrilinear : trilinear) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST;
+		glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, (i & 1) ? GL_NEAREST_MIPMAP_NEAREST : linearMin);
 		glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, (i & 1) ? GL_NEAREST : GL_LINEAR);
-		if ((i & 1) == 0)
-			glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8.0f); // To do: we should check for this extension
+		static const float anisotropy = []() {
+			const char* env = std::getenv("SE_GL_ANISOTROPY");
+			return env ? std::max((float)std::atof(env), 1.0f) : 8.0f;
+		}();
+		// Detail textures are a fine noise layer that fades out within ~760 units, so high anisotropy is not
+		// visible on them. On the PowerVR anisotropic detail sampling cost ~6k of ~43k GPU ticks per frame in
+		// DM-Deck16 (x8 vs x2; x2 costs the same as x1), so cap it there.
+		static const float detailAnisotropy = []() {
+			const char* env = std::getenv("SE_GL_DETAIL_ANISOTROPY");
+			if (env)
+				return std::max((float)std::atof(env), 1.0f);
+			const char* renderer = (const char*)glGetString(GL_RENDERER);
+			bool powervr = renderer && (strstr(renderer, "PowerVR") || strstr(renderer, "powervr"));
+			return powervr ? std::min(anisotropy, 2.0f) : anisotropy;
+		}();
+		float aniso = detail ? detailAnisotropy : anisotropy;
+		if ((i & 1) == 0 && aniso > 1.0f)
+			glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso); // To do: we should check for this extension
 #endif
 		glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, addressmode);
 		glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, addressmode);
@@ -600,6 +644,10 @@ void GLRenderDevice::CreateSceneSamplers()
 void GLRenderDevice::ReleaseSceneSamplers()
 {
 	for (auto& sampler : ScenePass.Samplers)
+	{
+		sampler.reset();
+	}
+	for (auto& sampler : ScenePass.DetailSamplers)
 	{
 		sampler.reset();
 	}
@@ -626,6 +674,7 @@ void GLRenderDevice::ReleaseScenePass()
 	ScenePass.RasterizerState[1].reset();
 	ScenePass.RasterizerState[2].reset();
 	ScenePass.RasterizerState[3].reset();
+	SpecializedPrograms.clear();
 	ScenePass.ShaderProgram.reset();
 	ScenePass.ShaderProgramAlphaTest.reset();
 	ScenePass.ShaderProgramDepthClear.reset();
@@ -937,12 +986,17 @@ void GLRenderDevice::CreatePresentPass()
 	static const char* transferFunctions[2] = { nullptr, "HDR_MODE" };
 	static const char* gammaModes[2] = { "GAMMA_MODE_D3D9", "GAMMA_MODE_XOPENGL" };
 	static const char* colorModes[4] = { nullptr, "COLOR_CORRECT_MODE0", "COLOR_CORRECT_MODE1", "COLOR_CORRECT_MODE2" };
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < 32; i++)
 	{
 		std::vector<std::string> defines;
 		if (transferFunctions[i & 1]) defines.push_back(transferFunctions[i & 1]);
+		// Bit 16: gamma exponent exactly 1 (UT's default brightness in the D3D9 gamma mode), skip the pow()
+		if (i & 16) defines.push_back("GAMMA_IDENTITY");
 		if (gammaModes[(i >> 1) & 1]) defines.push_back(gammaModes[(i >> 1) & 1]);
 		if (colorModes[(i >> 2) & 3]) defines.push_back(colorModes[(i >> 2) & 3]);
+		// Dithering spreads the precision of a float scene buffer over the 8-bit output; an 8-bit scene buffer
+		// has nothing to spread, and the extra texture read costs a lot on slow GPUs.
+		if (SceneColorFormat(false) == GL_RGBA8) defines.push_back("NO_DITHER");
 
 		PresentPass.Present[i] = CreateFragmentShader("PresentPass.Present", "shaders/Present.frag", defines);
 		PresentPass.PresentProgram[i] = CreateProgram("PresentPass.PresentProgram", PresentPass.PPStep, PresentPass.Present[i]);
@@ -969,6 +1023,9 @@ void GLRenderDevice::CreatePresentPass()
 	SetDebugName(PresentPass.DitherTexture, "PresentPass.DitherTexture");
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, 8, 8, 0, GL_RED, GL_FLOAT, ditherdata);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	// A dither pattern is read texel by texel; 32-bit float textures can't be filtered on every GPU anyway.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	ThrowIfGLError("CreateTexture2D(DitherTexture) failed");
 
 	GLBlendDesc blendDesc = {};
@@ -1080,26 +1137,66 @@ void GLRenderDevice::Lock(vec4 InFlashScale, vec4 InFlashFog, vec4 ScreenClear, 
 	{
 		try
 		{
-			ResizeSceneBuffers(CurrentSizeX, CurrentSizeY, GetSettingsMultisample());
+			static const float renderScale = []() {
+				const char* env = std::getenv("SE_RENDER_SCALE");
+				return env ? clamp((float)std::atof(env), 0.25f, 1.0f) : 1.0f;
+			}();
+			RenderScale = renderScale;
+			ResizeSceneBuffers(std::max((int)std::round(CurrentSizeX * RenderScale), 1), std::max((int)std::round(CurrentSizeY * RenderScale), 1), GetSettingsMultisample());
 		}
 		catch (const std::exception& e)
 		{
 			LogMessage(std::string("Could not resize scene buffers: ") + e.what());
+			static bool reported = false;
+			if (!reported)
+				fprintf(stderr, "[GL] Could not resize scene buffers: %s\n", e.what());
+			reported = true;
 			return;
+		}
+	}
+
+	static const bool logFps = std::getenv("SE_LOG_FPS") != nullptr;
+	if (logFps)
+	{
+		static int lastUploads = 0, lastRectUploads = 0;
+		glFrameCounters.uploads += Stats.Uploads - lastUploads;
+		glFrameCounters.rectUploads += Stats.RectUploads - lastRectUploads;
+		lastUploads = Stats.Uploads;
+		lastRectUploads = Stats.RectUploads;
+		if (++glFrameCounters.frames == 30)
+		{
+			int n = glFrameCounters.frames;
+			fprintf(stderr, "[GLFrame] per frame: flushes %d (empty %d), draws %d, ubo updates %d, uploads %d, rect uploads %d, swap %.1f ms\n",
+				glFrameCounters.flushes / n, glFrameCounters.emptyFlushes / n, glFrameCounters.draws / n, glFrameCounters.ubo / n, glFrameCounters.uploads / n, glFrameCounters.rectUploads / n, glFrameCounters.swapMs / n);
+			glFrameCounters = {};
 		}
 	}
 
 	HitData = InHitData;
 	HitSize = InHitSize;
 
+	// Everything up to the present pass draws into the scene buffers.
+	ViewportScale = SceneBuffers.Width != CurrentSizeX ? (float)SceneBuffers.Width / CurrentSizeX : 1.0f;
+
 	FlashScale = InFlashScale;
 	FlashFog = InFlashFog;
 
 	float color[4] = { ScreenClear.x, ScreenClear.y, ScreenClear.z, ScreenClear.w };
 	float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-	glBindFramebuffer(GL_FRAMEBUFFER, SceneBuffers.Framebuffer->Handle);
-	GLenum bufs[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-	glDrawBuffers(2, bufs);
+	DrawToBackBuffer = !InHitData && CanDrawToBackBuffer();
+	if (DrawToBackBuffer)
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDrawBuffer(GL_BACK);
+	}
+	else
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, SceneBuffers.Framebuffer->Handle);
+		// The hit buffer is only needed when the caller asks for hit data (the editor). Without it, don't write
+		// it: a second full-screen render target costs a lot of bandwidth on tile-based GPUs.
+		GLenum bufs[2] = { GL_COLOR_ATTACHMENT0, InHitData ? GL_COLOR_ATTACHMENT1 : GL_NONE };
+		glDrawBuffers(2, bufs);
+	}
 
 	GLViewport viewport = {};
 	viewport.Width = (float)CurrentSizeX;
@@ -1190,6 +1287,44 @@ GLPresentPushConstants GLRenderDevice::GetGLPresentPushConstants()
 	return pushconstants;
 }
 
+// Without MSAA and bloom the present pass can read the scene colour buffer itself: copying it to
+// PPImage[0] first costs a full extra pass over the screen. SE_GL_PRESENT_BLIT=1 keeps the copy.
+bool GLRenderDevice::PresentFromSceneBuffer() const
+{
+	static const bool forceBlit = std::getenv("SE_GL_PRESENT_BLIT") != nullptr;
+	return !forceBlit && SceneBuffers.Multisample <= 1 && !Bloom;
+}
+
+bool GLRenderDevice::CanDrawToBackBuffer() const
+{
+	static const bool enabled = []() { const char* e = std::getenv("SE_GL_DIRECT"); return !e || std::atoi(e) != 0; }();
+	if (!enabled || !PresentFromSceneBuffer() || SceneBuffers.Width != CurrentSizeX || SceneBuffers.Height != CurrentSizeY)
+		return false;
+	GLPresentPushConstants pc = const_cast<GLRenderDevice*>(this)->GetGLPresentPushConstants();
+	return !ActiveHdr && GammaMode == 0 && pc.Brightness == 0.0f && pc.Contrast == 1.0f && pc.Saturation == 1.0f &&
+		pc.GammaCorrection.x == 1.0f && pc.GammaCorrection.y == 1.0f && pc.GammaCorrection.z == 1.0f;
+}
+
+// The scene buffer holds the frame upside down (the present pass flips it). Drawing into the back
+// buffer directly, the clip space y is flipped instead.
+void GLRenderDevice::UploadSceneConstants()
+{
+	if (!DrawToBackBuffer)
+	{
+		SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
+		return;
+	}
+	GLScenePushConstants flipped = SceneConstants;
+	mat4 flipY = mat4::scale(1.0f, -1.0f, 1.0f);
+	flipped.ObjectToProjection = flipY * SceneConstants.ObjectToProjection;
+	SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &flipped, sizeof(GLScenePushConstants));
+}
+
+GLTexture2D* GLRenderDevice::PresentSource() const
+{
+	return PresentFromSceneBuffer() ? SceneBuffers.ColorBuffer.get() : SceneBuffers.PPImage[0].get();
+}
+
 void GLRenderDevice::Unlock(bool Blit)
 {
 	if (!IsLocked) // Don't trust the engine.
@@ -1206,48 +1341,77 @@ void GLRenderDevice::Unlock(bool Blit)
 
 	if (Blit)
 	{
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, SceneBuffers.Framebuffer->Handle);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, SceneBuffers.PPFramebuffer[0]->Handle);
-		glDrawBuffer(GL_COLOR_ATTACHMENT0);
-		glReadBuffer(GL_COLOR_ATTACHMENT0);
-		glBlitFramebuffer(0, 0, CurrentSizeX, CurrentSizeY, 0, 0, CurrentSizeX, CurrentSizeY, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		// The frame is drawn: its depth and stencil values aren't needed anymore. Without this a tiler
+		// writes the whole depth/stencil buffer to memory at the end of the scene pass.
+		static const bool keepDepth = std::getenv("SE_GL_KEEP_DEPTH") != nullptr;
+		if (!keepDepth && !HitData)
+		{
+			if (DrawToBackBuffer)
+			{
+				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				const GLenum attachments[] = { GL_DEPTH, GL_STENCIL };
+				glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
+			}
+			else
+			{
+				glBindFramebuffer(GL_FRAMEBUFFER, SceneBuffers.Framebuffer->Handle);
+				const GLenum attachments[] = { GL_DEPTH_STENCIL_ATTACHMENT };
+				glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, attachments);
+			}
+		}
+
+		if (!PresentFromSceneBuffer())
+		{
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, SceneBuffers.Framebuffer->Handle);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, SceneBuffers.PPFramebuffer[0]->Handle);
+			glDrawBuffer(GL_COLOR_ATTACHMENT0);
+			glReadBuffer(GL_COLOR_ATTACHMENT0);
+			glBlitFramebuffer(0, 0, SceneBuffers.Width, SceneBuffers.Height, 0, 0, SceneBuffers.Width, SceneBuffers.Height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		}
+		ViewportScale = 1.0f;
 
 		if (Bloom)
 		{
 			RunBloomPass();
 		}
 
-		GLPresentPushConstants pushconstants = GetGLPresentPushConstants();
+		if (!DrawToBackBuffer) // else the frame is already in the back buffer
+		{
+			GLPresentPushConstants pushconstants = GetGLPresentPushConstants();
 
-		// Select present shader based on what the user is actually using
-		int presentShader = 0;
-		if (ActiveHdr) presentShader |= 1;
-		if (GammaMode == 1) presentShader |= 2;
-		if (pushconstants.Brightness != 0.0f || pushconstants.Contrast != 1.0f || pushconstants.Saturation != 1.0f) presentShader |= (clamp(GrayFormula, 0, 2) + 1) << 2;
+			// Select present shader based on what the user is actually using
+			int presentShader = 0;
+			if (ActiveHdr) presentShader |= 1;
+			if (GammaMode == 1) presentShader |= 2;
+			if (pushconstants.Brightness != 0.0f || pushconstants.Contrast != 1.0f || pushconstants.Saturation != 1.0f) presentShader |= (clamp(GrayFormula, 0, 2) + 1) << 2;
+			if (GammaMode == 0 && !ActiveHdr && pushconstants.GammaCorrection.x == 1.0f && pushconstants.GammaCorrection.y == 1.0f && pushconstants.GammaCorrection.z == 1.0f) presentShader |= 16;
 
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		glDrawBuffer(GL_BACK);
-		glReadBuffer(GL_BACK);
-		glUseProgram(PresentPass.PresentProgram[presentShader]->Handle);
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glDrawBuffer(GL_BACK);
+			glReadBuffer(GL_BACK);
+			glUseProgram(PresentPass.PresentProgram[presentShader]->Handle);
 
-		GLViewport viewport = {};
-		viewport.Width = (float)CurrentSizeX;
-		viewport.Height = (float)CurrentSizeY;
-		viewport.MaxDepth = 1.0f;
-		SetViewport(viewport);
+			GLViewport viewport = {};
+			viewport.Width = (float)CurrentSizeX;
+			viewport.Height = (float)CurrentSizeY;
+			viewport.MaxDepth = 1.0f;
+			SetViewport(viewport);
 
-		glBindVertexArray(PresentPass.PPStepLayout->Handle);
+			glBindVertexArray(PresentPass.PPStepLayout->Handle);
 
-		SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, PresentPass.PresentConstantBuffer.get(), &pushconstants, sizeof(GLPresentPushConstants));
+			SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, PresentPass.PresentConstantBuffer.get(), &pushconstants, sizeof(GLPresentPushConstants));
 
-		SetRasterizerState(PresentPass.RasterizerState.get());
-		GLBuffer* cbs[1] = { PresentPass.PresentConstantBuffer.get() };
-		SetUniformBuffers(0, 1, cbs);
-		GLTexture2D* psResources[] = { SceneBuffers.PPImage[0].get(), PresentPass.DitherTexture.get() };
-		SetTextures(0, 2, psResources);
-		SetDepthStencilState(PresentPass.DepthStencilState.get(), 0);
-		SetBlendState(PresentPass.BlendState.get());
-		glDrawArrays(GL_TRIANGLES, 0, 6);
+			SetRasterizerState(PresentPass.RasterizerState.get());
+			GLBuffer* cbs[1] = { PresentPass.PresentConstantBuffer.get() };
+			SetUniformBuffers(0, 1, cbs);
+			GLTexture2D* psResources[] = { PresentSource(), PresentPass.DitherTexture.get() };
+			GLSampler* noSamplers[2] = { nullptr, nullptr }; // use the textures' own (linear) filtering, also when scaling up
+			SetSamplers(0, 2, noSamplers);
+			SetTextures(0, 2, psResources);
+			SetDepthStencilState(PresentPass.DepthStencilState.get(), 0);
+			SetBlendState(PresentPass.BlendState.get());
+			glDrawArrays(GL_TRIANGLES, 0, 6);
+		}
 
 		if (UseVSync)
 		{
@@ -1260,7 +1424,9 @@ void GLRenderDevice::Unlock(bool Blit)
 			Viewport->SetGLSwapInterval(0);
 		}
 
+		auto swapStart = std::chrono::steady_clock::now();
 		Viewport->SwapGLBuffers();
+		glFrameCounters.swapMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - swapStart).count();
 
 		Batch.Pipeline = nullptr;
 		Batch.Tex = nullptr;
@@ -1402,7 +1568,7 @@ void GLRenderDevice::SetHitLocation()
 		SceneConstants.HitIndex = 0;
 	}
 
-	SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
+	UploadSceneConstants();
 }
 
 void GLRenderDevice::DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Facet)
@@ -1532,7 +1698,7 @@ void GLRenderDevice::DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Face
 		}
 	}
 #endif
-	info.lightmap = Textures->GetTexture(Surface.LightMap, false);
+	info.lightmap = Textures->GetTexture(Surface.LightMap, false, true);
 
 	// Diagnostic escape hatch: set SE_DEBUG_READBACK_LIGHTMAP=1 to run the exact same GPU
 	// readback as SE_DEBUG_READBACK_WORLDTEX, but on the lightmap texture instead of the base
@@ -1580,9 +1746,9 @@ void GLRenderDevice::DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Face
 	}
 
 	info.macrotex = Textures->GetTexture(Surface.MacroTexture, false);
-	info.detailtex = Textures->GetTexture(Surface.DetailTexture, false);
+	info.detailtex = Textures->GetTexture(Surface.DetailTexture, false, true);
 	info.fogmap = (Surface.FogMap && Surface.FogMap->NumMips > 0 && !Surface.FogMap->Mips[0].Data.empty()) ?
-		Textures->GetTexture(Surface.FogMap, false) : nulltex;
+		Textures->GetTexture(Surface.FogMap, false, true) : nulltex;
 	info.editorcolor = nullptr;
 
 	if (Surface.DetailTexture && Surface.FogMap) info.detailtex = nulltex;
@@ -1651,6 +1817,8 @@ void GLRenderDevice::DrawComplexSurfaceFaces(const ComplexSurfaceInfo& info)
 	if (info.detailtex != nulltex && info.fogmap == nulltex) flags |= 4;
 	if (info.fogmap != nulltex) flags |= 8;
 	if (LightMode == 1) flags |= 64;
+	if (!info.tex->DarkClamped) flags |= 1024; // see GLUploadManager CanDarkClamp
+	if (info.macrotex != nulltex && !info.macrotex->DarkClamped) flags |= 2048;
 
 	vec3 xaxis = info.facet->MapCoords.XAxis;
 	vec3 yaxis = info.facet->MapCoords.YAxis;
@@ -1710,6 +1878,15 @@ void GLRenderDevice::DrawComplexSurfaceFaces(const ComplexSurfaceInfo& info)
 	vec4 color = info.editorcolor ? *info.editorcolor : vec4(1.0f);
 	color *= info.texcolor;
 
+	// The lightmap's 2x (no OneXBlending) goes into the vertex color instead of a multiply per pixel
+	if ((flags & 1) && !(flags & 64))
+	{
+		color.r *= 2.0f;
+		color.g *= 2.0f;
+		color.b *= 2.0f;
+		flags |= 4096;
+	}
+
 	auto pts = info.facet->Vertices;
 	uint32_t vcount = info.facet->VertexCount;
 
@@ -1757,7 +1934,7 @@ void GLRenderDevice::DrawComplexSurfaceFaces(const ComplexSurfaceInfo& info)
 			*(iptr++) = i;
 		}
 
-		UseVertices(vcount, icount);
+		UseVertices(vcount, icount, flags);
 	}
 }
 
@@ -1807,7 +1984,7 @@ void GLRenderDevice::DrawStencilPolygon(StencilPolygonType type, const vec3* Pts
 			*(iptr++) = i;
 		}
 
-		UseVertices(NumPts, (NumPts - 2) * 3);
+		UseVertices(NumPts, (NumPts - 2) * 3, 0);
 	}
 
 	Stats.StencilPolygons++;
@@ -1829,6 +2006,7 @@ void GLRenderDevice::DrawGouraudPolygon(TextureInfo& Info, const GouraudVertex* 
 
 	int flags = (PolyFlags & (PF_RenderFog | PF_Translucent | PF_Modulated)) == PF_RenderFog ? 16 : 0;
 	if ((PolyFlags & (PF_Translucent | PF_Modulated)) == 0 && LightMode == 2) flags |= 32;
+	if (!tex->DarkClamped) flags |= 1024;
 
 	auto alloc = ReserveVertices(NumPts, (NumPts - 2) * 3);
 	if (alloc.vptr)
@@ -1898,7 +2076,7 @@ void GLRenderDevice::DrawGouraudPolygon(TextureInfo& Info, const GouraudVertex* 
 			*(iptr++) = i;
 		}
 
-		UseVertices(NumPts, (NumPts - 2) * 3);
+		UseVertices(NumPts, (NumPts - 2) * 3, flags);
 	}
 
 	Stats.GouraudPolygons++;
@@ -1919,6 +2097,7 @@ void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, flo
 	}
 
 	GLCachedTexture* tex = Textures->GetTexture(&Info, !!(PolyFlags & PF_Masked));
+	uint32_t tileFlags = tex->DarkClamped ? 0 : 1024;
 	float UMult = tex->UMult;
 	float VMult = tex->VMult;
 	float u0 = U * UMult;
@@ -1973,7 +2152,7 @@ void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, flo
 		V *= VMult;
 		VL = V + VL * VMult;
 
-		vptr[0].Flags = 0;
+		vptr[0].Flags = tileFlags;
 		vptr[0].Position.x = rfx2z * X;
 		vptr[0].Position.y = rfy2z * Y;
 		vptr[0].Position.z = Z;
@@ -1990,7 +2169,7 @@ void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, flo
 		vptr[0].Color.b = b;
 		vptr[0].Color.a = a;
 
-		vptr[1].Flags = 0;
+		vptr[1].Flags = tileFlags;
 		vptr[1].Position.x = rfx2z * XL;
 		vptr[1].Position.y = rfy2z * Y;
 		vptr[1].Position.z = Z;
@@ -2007,7 +2186,7 @@ void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, flo
 		vptr[1].Color.b = b;
 		vptr[1].Color.a = a;
 
-		vptr[2].Flags = 0;
+		vptr[2].Flags = tileFlags;
 		vptr[2].Position.x = rfx2z * XL;
 		vptr[2].Position.y = rfy2z * YL;
 		vptr[2].Position.z = Z;
@@ -2024,7 +2203,7 @@ void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, flo
 		vptr[2].Color.b = b;
 		vptr[2].Color.a = a;
 
-		vptr[3].Flags = 0;
+		vptr[3].Flags = tileFlags;
 		vptr[3].Position.x = rfx2z * X;
 		vptr[3].Position.y = rfy2z * YL;
 		vptr[3].Position.z = Z;
@@ -2048,7 +2227,7 @@ void GLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, flo
 		iptr[4] = vpos + 2;
 		iptr[5] = vpos + 3;
 
-		UseVertices(4, 6);
+		UseVertices(4, 6, 0);
 	}
 
 	Stats.Tiles++;
@@ -2106,7 +2285,7 @@ void GLRenderDevice::Draw3DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2
 			iptr[0] = vpos;
 			iptr[1] = vpos + 1;
 
-			UseVertices(2, 2);
+			UseVertices(2, 2, 0);
 		}
 	}
 }
@@ -2132,7 +2311,7 @@ void GLRenderDevice::Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2
 		iptr[0] = vpos;
 		iptr[1] = vpos + 1;
 
-		UseVertices(2, 2);
+		UseVertices(2, 2, 0);
 	}
 }
 
@@ -2163,7 +2342,7 @@ void GLRenderDevice::Draw2DPoint(vec4 Color, uint32_t LineFlags, float X1, float
 		iptr[4] = vpos + 2;
 		iptr[5] = vpos + 3;
 
-		UseVertices(4, 6);
+		UseVertices(4, 6, 0);
 	}
 }
 
@@ -2217,6 +2396,7 @@ void GLRenderDevice::ReadPixels(TextureColor* Pixels)
 		if (ActiveHdr) presentShader |= 1;
 		if (GammaMode == 1) presentShader |= 2;
 		if (pushconstants.Brightness != 0.0f || pushconstants.Contrast != 1.0f || pushconstants.Saturation != 1.0f) presentShader |= (clamp(GrayFormula, 0, 2) + 1) << 2;
+		if (GammaMode == 0 && !ActiveHdr && pushconstants.GammaCorrection.x == 1.0f && pushconstants.GammaCorrection.y == 1.0f && pushconstants.GammaCorrection.z == 1.0f) presentShader |= 16;
 
 		glBindFramebuffer(GL_FRAMEBUFFER, SceneBuffers.PPFramebuffer[1]->Handle);
 		glDrawBuffer(GL_COLOR_ATTACHMENT0);
@@ -2234,7 +2414,7 @@ void GLRenderDevice::ReadPixels(TextureColor* Pixels)
 		SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, PresentPass.PresentConstantBuffer.get(), &pushconstants, sizeof(GLPresentPushConstants));
 
 		GLBuffer* cbs[1] = { PresentPass.PresentConstantBuffer.get() };
-		GLTexture2D* psResources[] = { SceneBuffers.PPImage[0].get(), PresentPass.DitherTexture.get() };
+		GLTexture2D* psResources[] = { PresentSource(), PresentPass.DitherTexture.get() };
 		SetRasterizerState(PresentPass.RasterizerState.get());
 		SetUniformBuffers(0, 1, cbs);
 		SetTextures(0, 2, psResources);
@@ -2295,11 +2475,17 @@ void GLRenderDevice::ReadPixels(TextureColor* Pixels)
 
 void GLRenderDevice::EndFlash()
 {
-	if (FlashScale != vec4(0.5f, 0.5f, 0.5f, 0.0f) || FlashFog != vec4(0.0f, 0.0f, 0.0f, 0.0f))
+	vec4 color(FlashFog.x, FlashFog.y, FlashFog.z, 1.0f - std::min(FlashScale.x * 2.0f, 1.0f));
+
+	// The flash is blended as color + dest * (1 - alpha). With no fog colour and zero alpha it changes
+	// nothing, yet a fullscreen quad costs a whole extra layer of shading (as much as the visible world
+	// on a tile-based GPU like the PowerVR). UT sets FlashScale 1 / FlashFog 0 every frame, so skip it then.
+	const float noEffect = 0.5f / 255.0f;
+	bool hasEffect = color.x > noEffect || color.y > noEffect || color.z > noEffect || color.w > noEffect;
+
+	if (hasEffect && (FlashScale != vec4(0.5f, 0.5f, 0.5f, 0.0f) || FlashFog != vec4(0.0f, 0.0f, 0.0f, 0.0f)))
 	{
 		DrawBatches();
-
-		vec4 color(FlashFog.x, FlashFog.y, FlashFog.z, 1.0f - std::min(FlashScale.x * 2.0f, 1.0f));
 		vec2 zero2(0.0f);
 
 		SceneConstants.ObjectToProjection = mat4::identity();
@@ -2307,7 +2493,7 @@ void GLRenderDevice::EndFlash()
 		SceneConstants.NearClip = vec4(0.0f, 0.0f, 0.0f, 0.0f);
 		SceneConstants.PortalClip = vec4(0.0f, 0.0f, 0.0f, 0.0f);
 
-		SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
+		UploadSceneConstants();
 
 		SetPipeline(PF_Highlighted, true);
 		SetDescriptorSet(0);
@@ -2331,7 +2517,7 @@ void GLRenderDevice::EndFlash()
 			iptr[4] = vpos + 2;
 			iptr[5] = vpos + 3;
 
-			UseVertices(4, 6);
+			UseVertices(4, 6, 0);
 		}
 
 		DrawBatches();
@@ -2352,7 +2538,7 @@ void GLRenderDevice::SetSceneNode(SceneNode* Frame)
 
 	SceneViewport = {};
 	SceneViewport.X = (float)Frame->XB;
-	SceneViewport.Y = (float)(SceneBuffers.Height - Frame->YB - Frame->Y);
+	SceneViewport.Y = (float)(CurrentSizeY - Frame->YB - Frame->Y);
 	SceneViewport.Width = (float)Frame->X;
 	SceneViewport.Height = (float)Frame->Y;
 	SceneViewport.MinDepth = 0.1f;
@@ -2369,11 +2555,12 @@ void GLRenderDevice::SetSceneNode(SceneNode* Frame)
 	SceneConstants.NearClip = Frame->NearClip;
 	SceneConstants.PortalClip = Frame->PortalClip;
 
-	SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(GLScenePushConstants));
+	UploadSceneConstants();
 }
 
 void GLRenderDevice::SetBufferData(GLenum target, GLenum usage, GLBuffer* buffer, const void* data, size_t size)
 {
+	glFrameCounters.ubo++;
 	glBindBuffer(target, buffer->Handle);
 	glBufferData(target, size, data, usage);
 }
@@ -2450,7 +2637,8 @@ void GLRenderDevice::SetRasterizerState(GLRasterizerState* rasterizerState)
 	else
 		glDisable(GL_CULL_FACE);
 
-	glFrontFace(rasterizerState->desc.FrontCounterClockwise ? GL_CCW : GL_CW);
+	// The y flip of DrawToBackBuffer mirrors the winding too
+	glFrontFace(rasterizerState->desc.FrontCounterClockwise != DrawToBackBuffer ? GL_CCW : GL_CW);
 
 	if (rasterizerState->desc.DepthClipEnable)
 		glEnable(GL_DEPTH_CLAMP);
@@ -2501,7 +2689,9 @@ void GLRenderDevice::SetSamplers(int start, int count, GLSampler** samplers)
 
 void GLRenderDevice::SetViewport(const GLViewport& viewport)
 {
-	glViewport((GLint)std::round(viewport.X), (GLint)std::round(CurrentSizeY - viewport.Y - viewport.Height), (GLsizei)std::round(viewport.Width), (GLsizei)std::round(viewport.Height));
+	float s = ViewportScale;
+	float y = DrawToBackBuffer ? viewport.Y : CurrentSizeY - viewport.Y - viewport.Height; // see UploadSceneConstants
+	glViewport((GLint)std::round(viewport.X * s), (GLint)std::round(y * s), (GLsizei)std::round(viewport.Width * s), (GLsizei)std::round(viewport.Height * s));
 	glDepthRange((GLdouble)viewport.MinDepth, (GLdouble)viewport.MaxDepth);
 }
 
@@ -2533,12 +2723,18 @@ void GLRenderDevice::AddDrawBatch()
 		Batch.SceneIndexEnd = SceneIndexPos;
 		QueuedBatches.push_back(Batch);
 		Batch.SceneIndexStart = SceneIndexPos;
+		Batch.HasFlags = false;
+		Batch.FlagsMixed = false;
 	}
 }
 
 void GLRenderDevice::DrawBatches(bool nextBuffer)
 {
 	AddDrawBatch();
+	glFrameCounters.flushes++;
+	if (QueuedBatches.empty())
+		glFrameCounters.emptyFlushes++;
+	glFrameCounters.draws += (int)QueuedBatches.size();
 
 	ThrowIfGLError("DrawBatches failed (before draw)");
 
@@ -2560,6 +2756,67 @@ void GLRenderDevice::DrawBatches(bool nextBuffer)
 	Batch.SceneIndexStart = SceneIndexPos;
 }
 
+// The scene shader handles every kind of surface with branches on per-vertex flags. On GPUs with a weak
+// shader compiler or little register space that costs a lot per pixel (PowerVR: ~500 instructions and 43
+// temps per pixel). When all vertices of a batch have the same flags, use a variant compiled with those
+// flags as a constant: the unused paths fold away. SE_GL_NO_SPECIALIZE=1 turns this off.
+GLProgram* GLRenderDevice::GetSpecializedProgram(GLProgram* program, const DrawBatchEntry& entry)
+{
+	static const bool disabled = std::getenv("SE_GL_NO_SPECIALIZE") != nullptr;
+	if (disabled || !entry.HasFlags || entry.FlagsMixed)
+		return program;
+
+	std::vector<std::string> defines;
+	if (program == ScenePass.ShaderProgram.get())
+		;
+	else if (program == ScenePass.ShaderProgramAlphaTest.get())
+		defines.push_back("ALPHATEST");
+	else if (program == ScenePass.ShaderProgramDepthClear.get())
+		defines.push_back("DEPTHCLEAR");
+	else
+		return program;
+
+	// Measurement aid: SE_GL_HEAVY=<categories> adds EXP_HEAVY (a fixed amount of extra shader work) to
+	// the draws of those categories, to see from the GPU time how many layers each category shades.
+	// Categories: opaque, occlude, trans, mod, highlight, masked, stencil, depthclear.
+	static const std::string heavyList = []() { const char* e = std::getenv("SE_GL_HEAVY"); return e ? std::string(",") + e + "," : std::string(); }();
+	// SE_GL_LIGHT=<categories>: the opposite, the SIMPLE_SCENE shader (texture * color) for those categories.
+	static const std::string lightList = []() { const char* e = std::getenv("SE_GL_LIGHT"); return e ? std::string(",") + e + "," : std::string(); }();
+	bool heavy = false, light = false;
+	if (!heavyList.empty() || !lightList.empty())
+	{
+		const ScenePipelineState* p = entry.Pipeline;
+		std::string cat;
+		int index = -1;
+		if (p >= ScenePass.Pipelines && p < ScenePass.Pipelines + 33) index = (int)(p - ScenePass.Pipelines);
+		else if (p >= ScenePass.TilePipelines && p < ScenePass.TilePipelines + 33) index = (int)(p - ScenePass.TilePipelines);
+		if (p >= ScenePass.StencilPipelines && p < ScenePass.StencilPipelines + 3) cat = (p - ScenePass.StencilPipelines) == 2 ? "depthclear" : "stencil";
+		else if (index >= 0 && index < 32)
+		{
+			if (index & 16) cat = "masked";
+			else if ((index & 3) == 0) cat = "trans";
+			else if ((index & 3) == 1) cat = "mod";
+			else if ((index & 3) == 2) cat = "highlight";
+			else if ((index & 3) == 3) cat = (index & 8) ? "occlude" : "opaque";
+		}
+		heavy = !cat.empty() && heavyList.find("," + cat + ",") != std::string::npos;
+		light = !cat.empty() && lightList.find("," + cat + ",") != std::string::npos;
+	}
+
+	auto& specialized = SpecializedPrograms[{ program, entry.Flags | (heavy ? 0x80000000u : 0u) | (light ? 0x40000000u : 0u) }];
+	if (!specialized)
+	{
+		if (heavy)
+			defines.push_back("EXP_HEAVY");
+		if (light)
+			defines.push_back("SIMPLE_SCENE");
+		defines.push_back("CONST_FLAGS " + std::to_string(entry.Flags) + "u");
+		auto fragmentShader = CreateFragmentShader("ScenePass.SpecializedPixelShader", "shaders/Scene.frag", defines);
+		specialized = CreateProgram("ScenePass.SpecializedProgram", ScenePass.VertexShader, fragmentShader);
+	}
+	return specialized.get();
+}
+
 void GLRenderDevice::DrawEntry(const DrawBatchEntry& entry)
 {
 	size_t icount = entry.SceneIndexEnd - entry.SceneIndexStart;
@@ -2577,7 +2834,7 @@ void GLRenderDevice::DrawEntry(const DrawBatchEntry& entry)
 		ScenePass.Samplers[entry.TexSamplerMode].get(),
 		ScenePass.Samplers[0].get(),
 		ScenePass.Samplers[entry.MacrotexSamplerMode].get(),
-		ScenePass.Samplers[entry.DetailtexSamplerMode].get()
+		ScenePass.DetailSamplers[entry.DetailtexSamplerMode].get()
 	};
 
 	if (SceneViewport.MinDepth != entry.Pipeline->MinDepth || SceneViewport.MaxDepth != entry.Pipeline->MaxDepth)
@@ -2587,7 +2844,7 @@ void GLRenderDevice::DrawEntry(const DrawBatchEntry& entry)
 		SetViewport(SceneViewport);
 	}
 
-	glUseProgram(entry.Pipeline->ShaderProgram->Handle);
+	glUseProgram(GetSpecializedProgram(entry.Pipeline->ShaderProgram, entry)->Handle);
 	SetSamplers(0, 4, samplers);
 	SetTextures(0, 4, views);
 	SetBlendState(entry.Pipeline->BlendState.get(), entry.BlendConstants);
@@ -2683,6 +2940,27 @@ void GLRenderDevice::CompileGlsl(GLShader* shader, const std::string& filename, 
 		code += "\r\n";
 	}
 	code += "#line 1\r\n";
+	if (std::getenv("SE_GL_SIMPLE_SCENE"))
+		code += "#define SIMPLE_SCENE\r\n";
+	// Lightmaps stored as RGBA8 are 0-1 already: no clamp needed in the scene shader
+	if (GLTextureUploader::LightmapsAsRGBA8())
+		code += "#define LIGHTMAP_UNORM\r\n";
+
+	// Experiment switches: SE_GL_DEFINES=A,B,C adds #define A ... to every shader
+	if (const char* extra = std::getenv("SE_GL_DEFINES"))
+	{
+		std::string list = extra;
+		size_t start = 0;
+		while (start < list.size())
+		{
+			size_t end = list.find(',', start);
+			if (end == std::string::npos)
+				end = list.size();
+			if (end > start)
+				code += "#define " + list.substr(start, end - start) + "\r\n";
+			start = end + 1;
+		}
+	}
 	code += GLFileResource::readAllText(filename);
 
 	GLchar* source = (GLchar*)code.data();

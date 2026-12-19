@@ -9,6 +9,12 @@ public:
 	int RealtimeChangeCount = 0;
 	int DummyMipmapCount = 0;
 
+	// Raw: used as lightmap, fogmap or detail texture, where the scene shader takes the texels as they are.
+	// Otherwise the texels got the scene shader's darkClamp at upload time (DarkClamped), unless the format
+	// can't be changed there (compressed): then the shader still does it.
+	bool Raw = false;
+	bool DarkClamped = false;
+
 	float UScale = 0.0f;
 	float VScale = 0.0f;
 	float PanX = 0.0f;
