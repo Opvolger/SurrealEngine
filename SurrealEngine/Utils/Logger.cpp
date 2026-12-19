@@ -69,6 +69,8 @@ void Logger::LogUnimplemented(const std::string& message)
 	if (seenMessages.insert(message).second)
 	{
 		LogMessage("Unimplemented: " + message);
+		// Also to stderr, so missing features show up when playing from a terminal
+		fprintf(stderr, "Unimplemented: %s\n", message.c_str());
 	}
 }
 

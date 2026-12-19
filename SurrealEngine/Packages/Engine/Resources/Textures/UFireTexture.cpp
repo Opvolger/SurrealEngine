@@ -1,6 +1,7 @@
 
 #include "Precomp.h"
 #include "UFireTexture.h"
+#include "Utils/Logger.h"
 #include <cstring>
 
 void UFireTexture::Load(ObjectStream* stream)
@@ -41,6 +42,18 @@ void UFireTexture::Save(PackageStreamWriter* stream)
 		stream->WriteUInt8(spark.ByteC);
 		stream->WriteUInt8(spark.ByteD);
 	}
+}
+
+static const char* GetSparkTypeName(ESpark type)
+{
+	static const char* names[] =
+	{
+		"Burn", "Sparkle", "Pulse", "Signal", "Blaze", "OzHasSpoken", "Cone", "BlazeRight", "BlazeLeft",
+		"Cylinder", "Cylinder3D", "Lissajous", "Jugglers", "Emit", "Fountain", "Flocks", "Eels", "Organic",
+		"WanderOrganic", "RandmCloud", "CustomCloud", "LocalCloud", "Stars", "LineLightning", "RampLightning",
+		"SphereLightning", "Wheel", "Gametes", "Sprinkler"
+	};
+	return (size_t)type < sizeof(names) / sizeof(names[0]) ? names[(size_t)type] : "unknown";
 }
 
 static void SetPixel(uint8_t* pixels, int x, int y, int width, int height, uint8_t value)
@@ -94,6 +107,14 @@ void UFireTexture::UpdateFrame()
 			case ESpark::Eels: // This is the amp powerup effect
 			case ESpark::Sparkle: // Intro fire effect
 			{
+				if (spark.Type != ESpark::Sparkle && (size_t)spark.Type < 32 && !(LoggedSparkTypes & (1u << (int)spark.Type)))
+				{
+					// Logged once per texture and spark type
+					LoggedSparkTypes |= 1u << (int)spark.Type;
+					std::string texName = (package ? package->GetPackageName().ToString() + "." : std::string()) + Name.ToString();
+					LogUnimplemented("FireTexture spark type " + std::string(GetSparkTypeName(spark.Type)) + " (" + std::to_string((int)spark.Type)
+						+ ") in " + texName + ", drawn as Sparkle");
+				}
 				int x = (spark.X + (RandomByteValue() * spark.ByteA + 128) / 256) % width;
 				int y = (spark.Y + (RandomByteValue() * spark.ByteB + 128) / 256) % height;
 				SetPixel(pixels, x, y, width, height, spark.Heat);

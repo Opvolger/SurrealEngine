@@ -95,6 +95,8 @@ public:
 
 	void UpdateFrame() override;
 
+	uint32_t LoggedSparkTypes = 0; // Spark types that fall back to Sparkle and have been logged
+
 	FireDrawMode& DrawMode() { return Value<FireDrawMode>(PropOffsets_FireTexture.DrawMode); }
 	uint8_t& FX_Area() { return Value<uint8_t>(PropOffsets_FireTexture.FX_Area); }
 	uint8_t& FX_AuxSize() { return Value<uint8_t>(PropOffsets_FireTexture.FX_AuxSize); }
