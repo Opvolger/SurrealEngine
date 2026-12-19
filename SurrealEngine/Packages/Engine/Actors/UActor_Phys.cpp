@@ -411,6 +411,9 @@ bool UActor::TraceThisActor(vec3& TraceEnd, vec3 TraceStart, vec3* HitLocation, 
 	if (hit.Fraction == 1.0f)
 		return false;
 
+	if (!hit.Actor || hit.Actor != this)
+		return false;
+
 	if (HitLocation)
 		*HitLocation = TraceStart + (TraceEnd - TraceStart) * hit.Fraction;
 
@@ -534,7 +537,7 @@ CollisionHit UActor::TryMove(vec3 delta, bool dryRun, bool isOwnBaseBlocking)
 				isBlocking = actor->bBlockActors() && bBlockActors();
 
 			if (isBlocking)
-				CallEvent(actor, EventName::EncroachedBy, { ExpressionValue::ObjectValue(this) }).ToBool();
+				CallEvent(actor, EventName::EncroachedBy, { ExpressionValue::ObjectValue(this) });
 		}
 	}
 
