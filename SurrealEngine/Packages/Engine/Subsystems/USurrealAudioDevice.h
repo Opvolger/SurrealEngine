@@ -82,6 +82,7 @@ private:
 	void StopSound(size_t index);
 
 	static float SoundPriority(UViewport* Viewport, vec3 Location, float Volume, float Radius);
+	vec3 GetSoundLocation(UActor* Actor, int Id, const vec3& Location) const;
 
 	UViewport* m_Viewport = nullptr;
 

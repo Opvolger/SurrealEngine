@@ -342,7 +342,7 @@ void USurrealAudioDevice::UpdateSounds()
 		{
 			// Update positioning from actor, if available
 			if (Playing.Actor)
-				Playing.Location = Playing.Actor->Location();
+				Playing.Location = GetSoundLocation(Playing.Actor, Playing.Id, Playing.Actor->Location());
 
 			// Global volume for the sound type
 			float globalVolume = SoundVolume / 255.0f * 0.5f;
@@ -461,6 +461,7 @@ bool USurrealAudioDevice::PlaySound(UActor* Actor, int Id, USound* Sound, vec3 L
 	if (GetSoundSlot(Id) == SLOT_None)
 		Id = CreateSoundId(Actor, SLOT_None, false);
 
+	Location = GetSoundLocation(Actor, Id, Location);
 	float Priority = SoundPriority(m_Viewport, Location, Volume, Radius);
 
 	// If already playing, stop it
@@ -588,6 +589,21 @@ void USurrealAudioDevice::AddStats(Array<std::string>& lines)
 		lines.push_back(buffer);
 		index++;
 	}
+}
+
+// Sounds that are heard where the listener is, not where their actor is:
+// - SLOT_Interface: UT 469 plays ClientPlaySound (the announcer, the intro's voice over) in that slot on an
+//   AnnouncerSpectator actor spawned somewhere in the level, and "SLOT_Interface sounds play without
+//   spatialization/attenuation in 469".
+// - The player's own sounds, also when the player looks through another actor such as a camera.
+vec3 USurrealAudioDevice::GetSoundLocation(UActor* Actor, int Id, const vec3& Location) const
+{
+	UActor* listener = engine->CameraActor;
+	if (!listener || !Actor)
+		return Location;
+	if (GetSoundSlot(Id) == SLOT_Interface || (m_Viewport && Actor == m_Viewport->Actor()))
+		return listener->Location();
+	return Location;
 }
 
 float USurrealAudioDevice::SoundPriority(UViewport* Viewport, vec3 Location, float Volume, float Radius)
