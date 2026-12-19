@@ -3,6 +3,9 @@
 #include "GLTextureManager.h"
 #include "GLRenderDevice.h"
 #include "GLCachedTexture.h"
+#include "GLTextureUploader.h"
+#include "Packages/Engine/Resources/Textures/UTexture.h"
+#include <cstring>
 
 GLTextureManager::GLTextureManager(GLRenderDevice* renderer) : renderer(renderer)
 {
@@ -69,10 +72,47 @@ void GLTextureManager::UpdateTextureRect(TextureInfo* info, int x, int y, int w,
 		info->bRealtimeChanged = 0;
 }
 
+// Whether the driver can upload S3TC (BC1-BC3) textures: not every GPU can (PowerVR, most mobile GPUs)
+static bool HasS3TC()
+{
+	static const bool hasS3TC = []() {
+		GLint count = 0;
+		glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+		for (GLint i = 0; i < count; i++)
+		{
+			const char* ext = (const char*)glGetStringi(GL_EXTENSIONS, i);
+			if (ext && (strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0 || strcmp(ext, "GL_ANGLE_texture_compression_dxt5") == 0))
+			{
+				fprintf(stderr, "[GL] S3TC compressed textures: yes\n");
+				return true;
+			}
+		}
+		fprintf(stderr, "[GL] S3TC compressed textures: no (textures with an uncompressed version use that)\n");
+		return false;
+	}();
+	return hasS3TC;
+}
+
 GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked, bool raw, bool halfFloat)
 {
 	if (!info)
 		return GetNullTexture();
+
+	// A UT 469 texture can hold a compressed version (bHasComp) next to its original P8 mipmaps, and the compressed
+	// one is what gets used. When this renderer or the GPU can't upload that format (BC3 and up, or no S3TC at all),
+	// use the original mipmaps instead of a white texture: the sniper rifle's scope was a green square.
+	static const bool hasS3TC = HasS3TC();
+	TextureInfo uncompressedInfo;
+	if (info->Texture && info->Texture->UsedIsCompressed && !info->Texture->UncompressedMipmaps.empty() &&
+		(!GLTextureUploader::GetUploader(info->Format) || !hasS3TC))
+	{
+		uncompressedInfo = *info;
+		uncompressedInfo.Format = (TextureFormat)info->Texture->Format();
+		uncompressedInfo.Mips = info->Texture->UncompressedMipmaps.data();
+		uncompressedInfo.NumMips = (int)info->Texture->UncompressedMipmaps.size();
+		if (GLTextureUploader::GetUploader(uncompressedInfo.Format))
+			info = &uncompressedInfo;
+	}
 
 	if (info->Texture && (info->Texture->PolyFlags() & PF_Masked))
 		masked = true;

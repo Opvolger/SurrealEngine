@@ -28,6 +28,8 @@ GLTextureUploader* GLTextureUploader::GetUploader(TextureFormat format, bool hal
 		Uploaders[TextureFormat::BGRA8_LM].reset(new GLTextureUploader_BGRA8_LM());
 		Uploaders[TextureFormat::R5G6B5].reset(new GLTextureUploader_Simple(GL_RGB565, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, 2));
 		Uploaders[TextureFormat::BC1].reset(new GLTextureUploader_4x4Block(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 0, 0, 8)); // To do: GL_COMPRESSED_RGB_S3TC_DXT1_EXT and also needs different upload
+		Uploaders[TextureFormat::BC2].reset(new GLTextureUploader_4x4Block(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, 0, 0, 16));
+		Uploaders[TextureFormat::BC3].reset(new GLTextureUploader_4x4Block(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 0, 0, 16));
 		Uploaders[TextureFormat::RGB8].reset(new GLTextureUploader_RGB8());
 		Uploaders[TextureFormat::BGRA8].reset(new GLTextureUploader_Simple(GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE, 4));
 		// Stored as half floats: these are the lightmaps and fogmaps (0-1). Not every GPU can filter 32-bit float
