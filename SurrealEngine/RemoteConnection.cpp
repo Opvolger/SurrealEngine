@@ -1,6 +1,9 @@
 
 #include "Precomp.h"
 #include <chrono>
+#include <deque>
+#include <list>
+#include "Utils/StrTools.h"
 #include "VM/Frame.h"
 #include "VM/ScriptCall.h"
 #include "VM/ExpressionValue.h"
@@ -12,6 +15,8 @@
 #include "Packages/Engine/Actors/Inventory/UWeapon.h"
 #include <set>
 #include "RemoteConnection.h"
+#include <deque>
+#include <list>
 #include "Engine.h"
 #include "ClassNetCache.h"
 #include "Package/PackageManager.h"
@@ -638,6 +643,7 @@ void RemoteConnection::ResetSession()
 	activeActorChannels.clear();
 	channelTypes.clear();
 	lastReliableSequence.clear();
+	queuedReliable.clear();
 	spawnedActorChannels.clear();
 	nameIndexCache.clear();
 	actorChannelsByActor.clear();
@@ -937,9 +943,12 @@ bool RemoteConnection::ResolvePackageMap()
 			{
 				const uint8_t* localGuid = entry.package->GetGuid();
 				char localGuidHex[33];
+				// The server writes a GUID as four 32-bit words (%08X), each stored little-endian in the file
 				for (int i = 0; i < 16; i++)
-					snprintf(localGuidHex + i * 2, 3, "%02X", localGuid[i]);
-				if (entry.guidHex != localGuidHex)
+					snprintf(localGuidHex + i * 2, 3, "%02X", localGuid[(i & ~3) + 3 - (i & 3)]);
+				// Older package files store no GUID (all zero): nothing to compare
+				bool localHasGuid = std::any_of(localGuid, localGuid + 16, [](uint8_t b) { return b != 0; });
+				if (localHasGuid && !StrTools::equals_ignore_case(entry.guidHex, localGuidHex))
 					fprintf(stderr, "[Net] RemoteConnection: WARNING - local \"%s\" has GUID %s but the server announced GUID %s for it - "
 						"this is NOT the same file the server is using, so its object indices cannot possibly line up\n",
 						entry.packageName.c_str(), localGuidHex, entry.guidHex.c_str());
@@ -2363,8 +2372,24 @@ void RemoteConnection::Tick(float elapsed)
 			// AckPacketId is a per-packet acknowledgement, not a cumulative one.
 			bool acked = false;
 
-			for (ParsedBunch bunch : packet.bunches)
+			// The bunches to handle, in order: those of this packet, and after a reliable bunch the ones of its channel
+			// that were waiting for it (queuedReliable). data points into the packet the bunch came in.
+			struct BunchToHandle
 			{
+				const uint8_t* data;
+				int size;
+				ParsedBunch bunch;
+			};
+			std::deque<BunchToHandle> work;
+			std::list<QueuedReliableBunch> dequeued; // keeps the packet copies of queued bunches alive
+			for (const ParsedBunch& b : packet.bunches)
+				work.push_back({ (const uint8_t*)buffer, received, b });
+
+			for (size_t workIndex = 0; workIndex < work.size(); workIndex++)
+			{
+				const char* buffer = (const char*)work[workIndex].data;
+				int received = work[workIndex].size;
+				ParsedBunch bunch = work[workIndex].bunch;
 				// Only reliable or opening bunches carry their ChType on the wire (UE1 FInBunch); every other
 				// bunch belongs to the channel as it was opened. Without this, all unreliable actor updates
 				// (positions, a reference resent once its actor's channel exists, ...) were dropped.
@@ -2376,34 +2401,86 @@ void RemoteConnection::Tick(float elapsed)
 					else if (DebugNet())
 						fprintf(stderr, "[Net] RemoteConnection: bunch for channel %d that was never opened - ignoring\n", bunch.chIndex);
 				}
-				else if (bunch.bOpen)
+				else if (bunch.bOpen && !bunch.bReliable)
 				{
 					channelTypes[bunch.chIndex] = bunch.chType;
-					lastReliableSequence.erase(bunch.chIndex);
 				}
 
-				// A reliable bunch the server sends again (it missed our ack) must be handled only once,
-				// or its RPCs run twice. ChSequence counts up per channel and wraps at MAX_CHSEQUENCE.
+				// Reliable bunches are handled exactly once and in ChSequence order (UE1 UChannel::ReceivedRawBunch).
+				// ChSequence counts up per channel index for the whole connection and wraps at MAX_CHSEQUENCE.
+				// - one the server sends again (it missed our ack) is skipped, or its RPCs run twice;
+				// - one that comes before an earlier one (whose packet got lost and is resent later) waits in
+				//   queuedReliable. Handling it at once and then skipping the late one as "already handled"
+				//   lost data: a map download stopped at 833172 of 1320713 bytes and the join hung.
 				if (bunch.bReliable)
 				{
 					auto seqIt = lastReliableSequence.find(bunch.chIndex);
 					if (seqIt != lastReliableSequence.end())
 					{
-						int age = (seqIt->second - bunch.chSequence + (int)MAX_CHSEQUENCE) % (int)MAX_CHSEQUENCE;
-						if (age < (int)MAX_CHSEQUENCE / 2)
+						int expected = (seqIt->second + 1) % (int)MAX_CHSEQUENCE;
+						if (bunch.chSequence != expected)
 						{
+							int ahead = (bunch.chSequence - expected + (int)MAX_CHSEQUENCE) % (int)MAX_CHSEQUENCE;
+							if (ahead >= (int)MAX_CHSEQUENCE / 2)
+							{
+								if (DebugNet())
+									fprintf(stderr, "[Net] RemoteConnection: reliable bunch %d on channel %d already handled - skipping\n", bunch.chSequence, bunch.chIndex);
+								continue;
+							}
+
+							auto& queue = queuedReliable[bunch.chIndex];
+							if (queue.find(bunch.chSequence) == queue.end())
+							{
+								QueuedReliableBunch& q = queue[bunch.chSequence];
+								q.packet.assign((const uint8_t*)buffer, (const uint8_t*)buffer + received);
+								q.bOpen = bunch.bOpen;
+								q.bClose = bunch.bClose;
+								q.bReliable = bunch.bReliable;
+								q.chIndex = bunch.chIndex;
+								q.chType = bunch.chType;
+								q.chSequence = bunch.chSequence;
+								q.contentBitOffset = bunch.contentBitOffset;
+								q.contentBits = bunch.contentBits;
+								if (DebugNet())
+									fprintf(stderr, "[Net] RemoteConnection: reliable bunch %d on channel %d before %d - waiting (%d queued)\n", bunch.chSequence, bunch.chIndex, expected, (int)queue.size());
+							}
+
+							// Should not happen: the server resends until we ack. Don't wait forever if it does.
+							if (queue.size() < 512)
+								continue;
 							if (DebugNet())
-								fprintf(stderr, "[Net] RemoteConnection: reliable bunch %d on channel %d already handled - skipping\n", bunch.chSequence, bunch.chIndex);
+								fprintf(stderr, "[Net] RemoteConnection: reliable bunch %d on channel %d never came - going on without it\n", expected, bunch.chIndex);
+							auto first = queue.begin();
+							seqIt->second = (first->first - 1 + (int)MAX_CHSEQUENCE) % (int)MAX_CHSEQUENCE;
+							dequeued.push_back(std::move(first->second));
+							queue.erase(first);
+							const QueuedReliableBunch& q = dequeued.back();
+							work.insert(work.begin() + workIndex + 1, { q.packet.data(), (int)q.packet.size(), ParsedBunch{ q.bOpen, q.bClose, q.bReliable, q.chIndex, q.chType, q.chSequence, q.contentBitOffset, q.contentBits } });
 							continue;
 						}
 					}
 					lastReliableSequence[bunch.chIndex] = bunch.chSequence;
+					if (bunch.bOpen)
+						channelTypes[bunch.chIndex] = bunch.chType;
+
+					// The next one of this channel may already be waiting: handle it right after this one
+					auto queueIt = queuedReliable.find(bunch.chIndex);
+					if (queueIt != queuedReliable.end())
+					{
+						auto next = queueIt->second.find((bunch.chSequence + 1) % (int)MAX_CHSEQUENCE);
+						if (next != queueIt->second.end())
+						{
+							dequeued.push_back(std::move(next->second));
+							queueIt->second.erase(next);
+							if (queueIt->second.empty())
+								queuedReliable.erase(queueIt);
+							const QueuedReliableBunch& q = dequeued.back();
+							work.insert(work.begin() + workIndex + 1, { q.packet.data(), (int)q.packet.size(), ParsedBunch{ q.bOpen, q.bClose, q.bReliable, q.chIndex, q.chType, q.chSequence, q.contentBitOffset, q.contentBits } });
+						}
+					}
 				}
 				if (bunch.bClose)
-				{
 					channelTypes.erase(bunch.chIndex);
-					lastReliableSequence.erase(bunch.chIndex);
-				}
 
 				// Record every channel index the server ever opens, regardless of type or whether
 				// we otherwise do anything with this bunch - AllocateFileChannelIndex() needs this

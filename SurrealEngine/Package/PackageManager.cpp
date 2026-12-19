@@ -385,6 +385,13 @@ Package* PackageManager::LoadMap(const std::string& path)
 			return GC::Alloc<Package>(this, mapFilename.stem().string(), finalPath.string());
 	}
 
+	// A map downloaded from a server lives in the cache folder (see RegisterDownloadedPackage)
+	{
+		auto it = packageFilenames.find(NameString(mapFilename.stem().string()));
+		if (it != packageFilenames.end() && StrTools::equals_ignore_case(fs::path(it->second).extension().string(), mapFilename.extension().string()) && fs::exists(it->second))
+			return GC::Alloc<Package>(this, mapFilename.stem().string(), it->second);
+	}
+
 	// Path is relative to the Maps folder?
 	// Or is it relative to the package requesting the map load?
 	// Or is it relative to the previous map?

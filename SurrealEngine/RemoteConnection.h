@@ -174,7 +174,17 @@ private:
 	std::vector<RemotePackageMapEntry> packageMapList; // every USES package, in arrival order
 	std::map<int, UActor*> activeActorChannels; // chIndex -> actor, for channels currently open
 	std::map<int, int> channelTypes; // chIndex -> ChType as the server opened it (unreliable bunches don't repeat it)
-	std::map<int, int> lastReliableSequence; // chIndex -> ChSequence of the newest reliable bunch handled
+	std::map<int, int> lastReliableSequence; // chIndex -> ChSequence of the newest reliable bunch handled (kept when the channel closes, like UE1's InReliable)
+
+	// A reliable bunch that arrived before an earlier one of its channel (that packet got lost and is being resent).
+	// UE1 handles reliable bunches strictly in ChSequence order, so it waits here until the gap is filled.
+	struct QueuedReliableBunch
+	{
+		std::vector<uint8_t> packet; // copy of the whole packet; the bunch's content is a bit span in it
+		bool bOpen = false, bClose = false, bReliable = false;
+		int chIndex = 0, chType = 0, chSequence = 0, contentBitOffset = 0, contentBits = 0;
+	};
+	std::map<int, std::map<int, QueuedReliableBunch>> queuedReliable; // chIndex -> ChSequence -> bunch
 	std::set<int> spawnedActorChannels; // channels whose actor we spawned from the server's class reference (as opposed to a level actor): closing one destroys it
 	std::map<UActor*, int> actorChannelsByActor; // reverse lookup - which channel a dynamic actor is on
 
