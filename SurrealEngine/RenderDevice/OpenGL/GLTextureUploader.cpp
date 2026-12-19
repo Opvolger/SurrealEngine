@@ -13,8 +13,14 @@
 #include <immintrin.h>
 #endif
 
-GLTextureUploader* GLTextureUploader::GetUploader(TextureFormat format)
+GLTextureUploader* GLTextureUploader::GetUploader(TextureFormat format, bool halfFloat)
 {
+	if (halfFloat && format == TextureFormat::RGBA32_F)
+	{
+		static GLTextureUploader_Simple halfFloatUploader(GL_RGBA16F, GL_RGBA, GL_FLOAT, 16);
+		return &halfFloatUploader;
+	}
+
 	static std::map<TextureFormat, std::unique_ptr<GLTextureUploader>> Uploaders;
 	if (Uploaders.empty())
 	{
@@ -26,7 +32,7 @@ GLTextureUploader* GLTextureUploader::GetUploader(TextureFormat format)
 		Uploaders[TextureFormat::BGRA8].reset(new GLTextureUploader_Simple(GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE, 4));
 		// Stored as half floats: these are the lightmaps and fogmaps (0-1). Not every GPU can filter 32-bit float
 		// textures (PowerVR can't), and then the driver filters them in the shader at a high cost per pixel.
-		// On the PowerVR they are stored as RGBA8 (SE_GL_LIGHTMAP_BITS=16 keeps half floats): the shader clamps
+		// On the PowerVR lightmaps are stored as RGBA8 (SE_GL_LIGHTMAP_BITS=16 keeps half floats; fogmaps always do): the shader clamps
 		// them to 0-1 anyway, and half floats double the texture bandwidth of the most sampled textures in a scene.
 		if (LightmapsAsRGBA8())
 			Uploaders[TextureFormat::RGBA32_F].reset(new GLTextureUploader_RGBA32F_To_RGBA8());

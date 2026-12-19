@@ -20,7 +20,8 @@ public:
 	GLenum GetFormat() const { return Format; }
 	GLenum GetType() const { return Type; }
 
-	static GLTextureUploader* GetUploader(TextureFormat format);
+	// halfFloat: keep RGBA32_F as half floats, also where lightmaps are stored as RGBA8 (see LightmapsAsRGBA8)
+	static GLTextureUploader* GetUploader(TextureFormat format, bool halfFloat = false);
 
 	// Lightmaps and fogmaps (RGBA32_F) are uploaded as RGBA8 instead of half floats
 	static bool LightmapsAsRGBA8();

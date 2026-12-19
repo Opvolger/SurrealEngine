@@ -140,7 +140,7 @@ void GLUploadManager::UploadTexture(GLCachedTexture* tex, const TextureInfo& Inf
 	if (UseSingleMipLevel(Info, masked))
 		mipcount = 1;
 
-	GLTextureUploader* uploader = GLTextureUploader::GetUploader(Info.Format);
+	GLTextureUploader* uploader = GLTextureUploader::GetUploader(Info.Format, tex->HalfFloat);
 
 	if ((uint32_t)Info.USize > 16384 || (uint32_t)Info.VSize > 16384 || !uploader)
 	{
@@ -266,7 +266,7 @@ void GLUploadManager::UploadTexture(GLCachedTexture* tex, const TextureInfo& Inf
 
 void GLUploadManager::UploadTextureRect(GLCachedTexture* tex, const TextureInfo& Info, int x, int y, int w, int h)
 {
-	GLTextureUploader* uploader = GLTextureUploader::GetUploader(Info.Format);
+	GLTextureUploader* uploader = GLTextureUploader::GetUploader(Info.Format, tex->HalfFloat);
 	if (!uploader || Info.NumMips < 1 || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > Info.Mips[0].Width || y + h > Info.Mips[0].Height || Info.Mips[0].Data.empty())
 		return;
 

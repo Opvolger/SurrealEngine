@@ -15,6 +15,9 @@ public:
 	bool Raw = false;
 	bool DarkClamped = false;
 
+	// Fogmap: on the PowerVR its RGBA32_F data stays half floats where lightmaps become RGBA8 (see GLRenderDevice)
+	bool HalfFloat = false;
+
 	float UScale = 0.0f;
 	float VScale = 0.0f;
 	float PanX = 0.0f;

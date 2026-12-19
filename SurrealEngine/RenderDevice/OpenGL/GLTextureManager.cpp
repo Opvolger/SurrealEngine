@@ -69,7 +69,7 @@ void GLTextureManager::UpdateTextureRect(TextureInfo* info, int x, int y, int w,
 		info->bRealtimeChanged = 0;
 }
 
-GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked, bool raw)
+GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked, bool raw, bool halfFloat)
 {
 	if (!info)
 		return GetNullTexture();
@@ -88,6 +88,7 @@ GLCachedTexture* GLTextureManager::GetTexture(TextureInfo* info, bool masked, bo
 		tex2.reset(new GLCachedTexture());
 		tex = tex2.get();
 		tex->Raw = raw;
+		tex->HalfFloat = halfFloat;
 
 		renderer->Uploads->UploadTexture(tex, *info, masked);
 #ifdef __HAIKU__

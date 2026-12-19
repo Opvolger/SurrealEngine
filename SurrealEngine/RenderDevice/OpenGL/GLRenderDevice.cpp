@@ -1747,8 +1747,11 @@ void GLRenderDevice::DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Face
 
 	info.macrotex = Textures->GetTexture(Surface.MacroTexture, false);
 	info.detailtex = Textures->GetTexture(Surface.DetailTexture, false, true);
+	// Fogmaps stay half floats on the PowerVR, where lightmaps are RGBA8: there (Mesa's Zink over pvr) some small
+	// RGBA8 fogmaps (5x5, 6x6, 6x30 in the UT city intro) whose alpha is not 255 read back and sample as garbage
+	// right after the upload, even after a glFinish: rainbow patches on the walls. Half floats come back intact.
 	info.fogmap = (Surface.FogMap && Surface.FogMap->NumMips > 0 && !Surface.FogMap->Mips[0].Data.empty()) ?
-		Textures->GetTexture(Surface.FogMap, false, true) : nulltex;
+		Textures->GetTexture(Surface.FogMap, false, true, true) : nulltex;
 	info.editorcolor = nullptr;
 
 	if (Surface.DetailTexture && Surface.FogMap) info.detailtex = nulltex;

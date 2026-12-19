@@ -13,7 +13,7 @@ public:
 	~GLTextureManager();
 
 	void UpdateTextureRect(TextureInfo* info, int x, int y, int w, int h);
-	GLCachedTexture* GetTexture(TextureInfo* info, bool masked, bool raw = false);
+	GLCachedTexture* GetTexture(TextureInfo* info, bool masked, bool raw = false, bool halfFloat = false);
 
 	void ClearCache();
 	int GetTexturesInCache() { return (int)(TextureCache[0].size() + TextureCache[1].size() + TextureCache[2].size() + TextureCache[3].size()); }
