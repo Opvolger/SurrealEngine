@@ -123,6 +123,30 @@ bool TraceTester::TraceAnyHit(vec3 from, vec3 to, UActor* tracingActor, bool tra
 
 	CollisionHitList hits;
 
+	if (!traceActors || visibilityOnly)
+	{
+		// Only movers can be hit (see TraceActor): test them directly, a long ray covers many grid cells
+		if (traceWorld)
+		{
+			vec3 rayMin(std::min(from.x, to.x), std::min(from.y, to.y), std::min(from.z, to.z));
+			vec3 rayMax(std::max(from.x, to.x), std::max(from.y, to.y), std::max(from.z, to.z));
+			for (UActor* actor : GetMovers())
+			{
+				vec3 bmin = actor->Collision.Location - actor->Collision.Extents;
+				vec3 bmax = actor->Collision.Location + actor->Collision.Extents;
+				if (bmax.x < rayMin.x - 1.0f || bmin.x > rayMax.x + 1.0f || bmax.y < rayMin.y - 1.0f || bmin.y > rayMax.y + 1.0f || bmax.z < rayMin.z - 1.0f || bmin.z > rayMax.z + 1.0f)
+					continue;
+				if (actor != tracingActor && actor->bBlockActors())
+				{
+					TraceActor(actor, origin, tmin, direction, tmax, 0.0, 0.0, traceActors, traceWorld, visibilityOnly, hits);
+					if (!hits.empty())
+						return true;
+				}
+			}
+		}
+	}
+	else
+	{
 	int checkCounter = NextCheckCounter();
 	ivec3 start = GetRayStartExtents(from, to);
 	ivec3 end = GetRayEndExtents(from, to);
@@ -150,6 +174,7 @@ bool TraceTester::TraceAnyHit(vec3 from, vec3 to, UActor* tracingActor, bool tra
 				}
 			}
 		}
+	}
 	}
 
 	if (traceWorld)

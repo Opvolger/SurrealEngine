@@ -10,7 +10,7 @@
 
 void VisibleCorona::Draw(VisibleFrame* frame)
 {
-	if (light->bCorona() && light->Skin() && !engine->Level->Collision.TraceAnyHit(light->Location(), engine->CameraLocation, nullptr, false, true, true))
+	if (light->bCorona() && light->Skin())
 	{
 		vec4 pos = frame->Frame.WorldToView * frame->Frame.ObjectToWorld * vec4(light->Location(), 1.0f);
 		if (pos.z >= 1.0f)
@@ -29,6 +29,13 @@ void VisibleCorona::Draw(VisibleFrame* frame)
 				size *= 0.2f;
 			else
 				size *= 0.8f;
+
+			// The visibility trace is expensive (CTF-Face has many coronas): only do it for a corona that is on the screen
+			float halfsize = size * 0.5f;
+			if (x + halfsize < 0.0f || y + halfsize < 0.0f || x - halfsize > frame->Frame.FX || y - halfsize > frame->Frame.FY)
+				return;
+			if (engine->Level->Collision.TraceAnyHit(light->Location(), engine->CameraLocation, nullptr, false, true, true))
+				return;
 
 			vec3 lightcolor = hsbtorgb(light->LightHue(), light->LightSaturation(), 255/*light->LightBrightness()*/);
 

@@ -1,5 +1,6 @@
 
 #include "Precomp.h"
+#include <chrono>
 #include "VisibleFrame.h"
 #include "VisibleCorona.h"
 #include "RenderSubsystem.h"
@@ -10,6 +11,23 @@
 #include "Packages/Engine/Actors/Info/USkyZoneInfo.h"
 #include "Packages/Engine/Actors/Info/ULevelInfo.h"
 #include "Packages/Extension/Windows/TabGroup/URootWindow.h"
+
+// SE_LOG_FPS: time spent in each part of drawing the main frame (portal frames count in "portals")
+double RenderPhaseMs[RenderPhaseCount];
+
+namespace
+{
+	class PhaseTimer
+	{
+	public:
+		PhaseTimer(int phase, bool enabled) : phase(phase), enabled(enabled) { if (enabled) start = std::chrono::steady_clock::now(); }
+		~PhaseTimer() { if (enabled) RenderPhaseMs[phase] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); }
+	private:
+		int phase;
+		bool enabled;
+		std::chrono::steady_clock::time_point start;
+	};
+}
 
 void VisibleFrame::Process(const vec3& location, const mat4& worldToView, const Coords& viewRotation, bool mirrorFlag, int portalDepth, const Array<PortalSpan>& portalSpans, const vec4& portalPlane)
 {
@@ -25,6 +43,8 @@ void VisibleFrame::Process(const vec3& location, const mat4& worldToView, const 
 	Clipper.numDrawSpans = 0;
 	Clipper.numSurfs = 0;
 	Clipper.numTris = 0;
+	Clipper.numPolygonRows = 0;
+	Clipper.numRowOverflows = 0;
 	Clipper.Setup(Frame.Projection * Frame.WorldToView * Frame.ObjectToWorld, Frame.ObjectToWorld, portalSpans, portalPlane);
 
 	ViewLocation = vec4(location, 1.0f);
@@ -38,7 +58,15 @@ void VisibleFrame::Process(const vec3& location, const mat4& worldToView, const 
 	Coronas.clear();
 	Portals.clear();
 
-	ProcessNode(&engine->Level->Model->Nodes[0]);
+	{
+		PhaseTimer t(RenderPhaseProcess, portalDepth == 0);
+		ProcessNode(&engine->Level->Model->Nodes[0]);
+	}
+
+	static const bool clipperStats = std::getenv("SE_CLIPPER_STATS") != nullptr;
+	static int clipperStatsFrame = 0;
+	if (clipperStats && portalDepth == 0 && (clipperStatsFrame++ % 60) == 0)
+		Clipper.PrintStats();
 }
 
 void VisibleFrame::SetupSceneFrame(const mat4& worldToView, const vec4& portalPlane)
@@ -345,11 +373,11 @@ int VisibleFrame::FindZoneAt(const vec4& location, BspNode* node, BspNode* nodes
 
 void VisibleFrame::Draw()
 {
-	DrawPortals();
-	DrawOpaqueNodes();
-	DrawOpaqueActors();
-	SortTranslucent();
-	DrawTranslucent();
+	bool timed = PortalDepth == 0;
+	{ PhaseTimer t(RenderPhasePortals, timed); DrawPortals(); }
+	{ PhaseTimer t(RenderPhaseNodes, timed); DrawOpaqueNodes(); }
+	{ PhaseTimer t(RenderPhaseActors, timed); DrawOpaqueActors(); }
+	{ PhaseTimer t(RenderPhaseTranslucent, timed); SortTranslucent(); DrawTranslucent(); }
 	// DrawPortalClipSpans(); // For debugging where portals got clipped
 }
 

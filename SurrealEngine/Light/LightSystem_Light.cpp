@@ -146,8 +146,8 @@ TextureInfo LightSystem::GetLightmap(UModel* model, int lightmapIndex, const Coo
 
 		// Look at all lights potentially touching the surface. They go into our dynamic light list:
 
-		LightTree.CollectLights(worldLocation, radius);
-		for (UActor* light : LightTree.CollectedLights)
+		DynamicLightTree.CollectLights(worldLocation, radius);
+		for (UActor* light : DynamicLightTree.CollectedLights)
 		{
 			if (light->Light.LightmapCheckCounter != checkCounter)
 			{

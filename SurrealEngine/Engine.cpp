@@ -1,5 +1,6 @@
 
 #include "Precomp.h"
+#include "Render/VisibleFrame.h"
 #include <cstdlib>
 #include <cstdio>
 #include "Engine.h"
@@ -64,6 +65,8 @@
 #include "Utils/UTF8Reader.h"
 #include <chrono>
 #include <set>
+#include <map>
+#include <algorithm>
 
 Engine* engine = nullptr;
 
@@ -169,6 +172,12 @@ void Engine::Run()
 
 	bool firstCall = true;
 
+	float smoothedFrameRate = 60.0f;
+	const bool logFps = std::getenv("SE_LOG_FPS") != nullptr;
+	int fpsFrames = 0;
+	float fpsTime = 0.0f;
+	double fpsTickTime = 0.0, fpsDrawTime = 0.0;
+
 	float currentZoneTimeDilation = 1.0f; // Unreal 227 allows zones to specify their own time dilations
 
 	while (!quit)
@@ -209,12 +218,54 @@ void Engine::Run()
 		LevelInfo->Second() = timedesc->tm_sec;
 		LevelInfo->Millisecond() = 0; // No timedesc equivalent for LevelInfo->Millisecond()
 
-		// To do: set these to true if the frame rate is too low
+		// Like UE1: when the (smoothed) frame rate drops below the client's MinDesiredFrameRate, scripts
+		// skip optional effects (bDropDetail) and use simpler LOD (bAggressiveLOD). Matters on slow CPUs.
+		if (realTimeElapsed > 0.0f)
+			smoothedFrameRate = smoothedFrameRate * 0.9f + 0.1f / realTimeElapsed;
 		if (LaunchInfo.ue1Version >= 436)
 		{
-			LevelInfo->bDropDetail() = false;
-			LevelInfo->bAggressiveLOD() = false;
+			float minFrameRate = (float)client->MinDesiredFrameRate;
+			LevelInfo->bDropDetail() = smoothedFrameRate < clamp(minFrameRate, 1.0f, 100.0f);
+			LevelInfo->bAggressiveLOD() = smoothedFrameRate < clamp(minFrameRate - 5.0f, 1.0f, 100.0f);
 		}
+
+		// SE_LOG_FPS=1: print the frame rate and where the time goes once a second.
+		if (logFps)
+		{
+			fpsFrames++;
+			fpsTime += realTimeElapsed;
+			if (fpsTime >= 1.0f)
+			{
+				printf("[FPS] %.1f fps, tick %.1f ms, draw %.1f ms, actors %d, dropdetail %d\n", fpsFrames / fpsTime,
+					fpsTickTime * 1000.0 / fpsFrames, fpsDrawTime * 1000.0 / fpsFrames, (int)Level->Actors.size(), (int)LevelInfo->bDropDetail());
+				if (std::string(std::getenv("SE_LOG_FPS")) == "2")
+				{
+					std::map<std::string, int> classCounts;
+					for (UActor* actor : Level->Actors)
+						if (actor)
+							classCounts[UObject::GetUClassName(actor).ToString()]++;
+					std::vector<std::pair<int, std::string>> sorted;
+					for (auto& it : classCounts)
+						sorted.push_back({ it.second, it.first });
+					std::sort(sorted.begin(), sorted.end(), std::greater<>());
+					printf("[FPS] classes:");
+					for (size_t i = 0; i < sorted.size() && i < 8; i++)
+						printf(" %s=%d", sorted[i].second.c_str(), sorted[i].first);
+					printf("\n");
+				}
+				printf("[FPS] main frame ms: process %.1f, portals %.1f, nodes %.1f, actors %.1f, translucent %.1f\n",
+					RenderPhaseMs[RenderPhaseProcess] / fpsFrames, RenderPhaseMs[RenderPhasePortals] / fpsFrames, RenderPhaseMs[RenderPhaseNodes] / fpsFrames,
+					RenderPhaseMs[RenderPhaseActors] / fpsFrames, RenderPhaseMs[RenderPhaseTranslucent] / fpsFrames);
+				for (double& ms : RenderPhaseMs)
+					ms = 0.0;
+				fflush(stdout);
+				fpsFrames = 0;
+				fpsTime = 0.0f;
+				fpsTickTime = 0.0;
+				fpsDrawTime = 0.0;
+			}
+		}
+		auto tickStart = std::chrono::steady_clock::now();
 
 		UpdateInput(realTimeElapsed);
 		remoteConnection.Tick(realTimeElapsed);
@@ -250,8 +301,15 @@ void Engine::Run()
 
 		UpdateAudio();
 
+		auto drawStart = std::chrono::steady_clock::now();
 		viewport->SetViewportRect(0, 0, engine->window->GetPixelWidth(), engine->window->GetPixelHeight());
 		render->DrawGame(levelElapsed);
+		if (logFps)
+		{
+			auto drawEnd = std::chrono::steady_clock::now();
+			fpsTickTime += std::chrono::duration<double>(drawStart - tickStart).count();
+			fpsDrawTime += std::chrono::duration<double>(drawEnd - drawStart).count();
+		}
 
 		// Save the game if there is a request for it
 		if (SaveGameInfo.SaveGameSlot != DONT_SAVE_GAME)

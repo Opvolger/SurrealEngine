@@ -426,6 +426,7 @@ void UMesh::CheckBuffers()
 		Buffers.DrawRanges.push_back(range);
 
 	Buffers.FrameSize = (int)indexes.size();
+	BuildCornerVertices(indexes);
 	Buffers.FrameVertices.reserve(AnimFrames * Buffers.FrameSize);
 	for (int frame = 0; frame < AnimFrames; frame++)
 	{

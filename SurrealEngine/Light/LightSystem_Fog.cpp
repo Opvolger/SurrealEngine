@@ -90,8 +90,12 @@ TextureInfo LightSystem::GetFogmap(UModel* model, int lightmapIndex, const Coord
 
 	if (firstDrawThisScene)
 	{
-		UpdateFogmapTexture((uint32_t*)fogtexture->Mip.Data.data(), model, coords, lightmapIndex, zoneActor);
+		fogtexture->FogEmpty = !UpdateFogmapTexture((uint32_t*)fogtexture->Mip.Data.data(), model, coords, lightmapIndex, zoneActor);
 	}
+
+	// No fog light reaches this surface: skip the upload and the fog pass entirely
+	if (fogtexture->FogEmpty)
+		return {};
 
 	TextureInfo texinfo;
 	texinfo.CacheID = cacheID;
@@ -108,15 +112,18 @@ TextureInfo LightSystem::GetFogmap(UModel* model, int lightmapIndex, const Coord
 #endif
 }
 
-void LightSystem::UpdateFogmapTexture(uint32_t* dest, UModel* model, const Coords& mapCoords, int lightMap, UZoneInfo* zoneActor)
+bool LightSystem::UpdateFogmapTexture(uint32_t* dest, UModel* model, const Coords& mapCoords, int lightMap, UZoneInfo* zoneActor)
 {
-	FogmapBuilder builder;
+	static FogmapBuilder builder; // keeps its buffers between calls
 	builder.Setup(model, mapCoords, lightMap, zoneActor);
 
+	bool anyFog = false;
 	for (UActor* light : FogBalls)
 	{
-		builder.AddLight(light, engine->CameraLocation);
+		anyFog |= builder.AddLight(light, engine->CameraLocation);
 	}
+	if (!anyFog)
+		return false;
 
 #if 1 // Float high quality lightmaps
 	size_t size = (size_t)builder.Width() * builder.Height();
@@ -137,4 +144,5 @@ void LightSystem::UpdateFogmapTexture(uint32_t* dest, UModel* model, const Coord
 		dest[i] = (alpha << 24) | (red << 16) | (green << 8) | blue;
 	}
 #endif
+	return true;
 }

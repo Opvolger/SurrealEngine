@@ -27,6 +27,7 @@ public:
 			return emptyList;
 	}
 
+	const std::vector<UActor*>& GetMovers() const { return Collision->CollisionMovers; }
 	ULevelInfo* GetLevelInfo() const { return Collision->LevelInfo; }
 	ULevel* GetLevel() const { return Collision->Level; }
 

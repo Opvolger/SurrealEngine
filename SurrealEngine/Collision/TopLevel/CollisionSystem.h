@@ -113,5 +113,9 @@ private:
 	ULevel* Level = nullptr;
 	std::unordered_map<uint32_t, std::list<UActor*>> CollisionActors;
 
+	// The movers in CollisionActors. A trace that only hits level geometry (no actors, or visibility only)
+	// tests these directly instead of visiting every grid cell in the bounding box of the ray.
+	std::vector<UActor*> CollisionMovers;
+
 	friend class CollisionTester;
 };

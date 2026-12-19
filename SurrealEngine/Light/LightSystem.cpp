@@ -66,6 +66,7 @@ void LightSystem::FreeMemory()
 	fogtextures.clear();
 	FogBalls.clear();
 	LightTree.Lights.clear();
+	DynamicLightTree.Lights.clear();
 	TempDynLightList.clear();
 }
 
@@ -82,6 +83,7 @@ void LightSystem::BeginFrame()
 		LastLightAnimationTime = levelTime;
 
 	LightTree.Lights.clear();
+	DynamicLightTree.Lights.clear();
 	for (UActor* actor : engine->Level->Actors)
 	{
 		if (!actor)
@@ -107,8 +109,11 @@ void LightSystem::BeginFrame()
 			actor->Light.LastUpdate = FrameCounter;
 
 		LightTree.Lights.push_back(actor);
+		if (!actor->bStatic() && !actor->bNoDelete())
+			DynamicLightTree.Lights.push_back(actor);
 	}
 	LightTree.CreateTLAS();
+	DynamicLightTree.CreateTLAS();
 }
 
 void LightSystem::UpdateLightList(UActor* actor)

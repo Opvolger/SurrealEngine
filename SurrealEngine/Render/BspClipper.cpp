@@ -2,6 +2,7 @@
 #include "Precomp.h"
 #include "BspClipper.h"
 #include "Math/bbox.h"
+#include <cstring>
 
 #ifndef NOSSE
 #include <immintrin.h>
@@ -9,7 +10,9 @@
 
 BspClipper::BspClipper()
 {
-	Viewport.resize(ViewportHeight);
+	Spans.resize((size_t)ViewportHeight * MaxRowSpans);
+	RowCount.resize(ViewportHeight);
+	RowFull.resize(ViewportHeight);
 }
 
 BspClipper::~BspClipper()
@@ -25,11 +28,13 @@ void BspClipper::Setup(const mat4& vertex_to_projection, const mat4& vertex_to_p
 
 	ClipSpan left = { (int16_t)-0x8000, 0 };
 	ClipSpan right = { (int16_t)ViewportWidth, (int16_t)0x7fff };
-	for (auto& line : Viewport)
+	for (int y = 0; y < ViewportHeight; y++)
 	{
-		line.clear();
-		line.push_back(left);
-		line.push_back(right);
+		ClipSpan* line = &Spans[(size_t)y * MaxRowSpans];
+		line[0] = left;
+		line[1] = right;
+		RowCount[y] = 2;
+		RowFull[y] = 0;
 	}
 	
 	if (!portalSpans.empty())
@@ -67,6 +72,10 @@ bool BspClipper::CheckSurface(const vec3* vertices, uint32_t count, bool solid)
 		return false;
 
 	numSurfs++;
+
+	static const bool useTriangles = std::getenv("SE_CLIPPER_TRIANGLES") != nullptr; // debug: the old triangle fan path
+	if (!useTriangles)
+		return DrawPolygon(vertices, count, solid);
 
 	ShadedVertex buffer[3];
 	ShadedVertex* triverts[3] = { &buffer[0], &buffer[1], &buffer[2] };
@@ -172,10 +181,32 @@ bool BspClipper::IsAABBVisible(const BBox& bbox)
 	return false;
 }
 
-bool BspClipper::IsVisible(int16_t y, int16_t x0, int16_t x1)
+// Index of the first gap (between line[pos] and line[pos + 1]) that ends after x0.
+// The spans are sorted and disjoint, so all gaps before it end at or before x0.
+static inline int FindFirstGap(const ClipSpan* line, int count, int16_t x0)
 {
-	auto& line = Viewport[y];
-	for (size_t pos = 0; pos < line.size(); pos++)
+	int lo = 0, hi = count - 1;
+	while (lo < hi)
+	{
+		int mid = (lo + hi) >> 1;
+		if (line[mid + 1].x0 > x0)
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return lo;
+}
+
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+inline bool BspClipper::IsVisible(int16_t y, int16_t x0, int16_t x1)
+{
+	if (RowFull[y])
+		return false;
+	const ClipSpan* line = &Spans[(size_t)y * MaxRowSpans];
+	int count = RowCount[y];
+	for (int pos = FindFirstGap(line, count, x0); pos + 1 < count; pos++)
 	{
 		int16_t left = line[pos].x1;
 		if (left >= x1)
@@ -192,7 +223,10 @@ bool BspClipper::IsVisible(int16_t y, int16_t x0, int16_t x1)
 	return false;
 }
 
-bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+inline bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 {
 	if (x1 <= x0)
 		return false;
@@ -200,14 +234,18 @@ bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 	if (!solid)
 		return IsVisible(y, x0, x1);
 
+	if (RowFull[y])
+		return false;
+
 	numDrawSpans++;
 
-	auto& line = Viewport[y];
+	ClipSpan* line = &Spans[(size_t)y * MaxRowSpans];
+	int count = RowCount[y];
 
 	bool collect = CollectSpans;
 	bool visible = false;
-	size_t pos = 0;
-	while (pos + 1 < line.size())
+	int pos = FindFirstGap(line, count, x0);
+	while (pos + 1 < count)
 	{
 		ClipSpan& span = line[pos];
 		ClipSpan& nextspan = line[pos + 1];
@@ -239,7 +277,8 @@ bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 					break;
 
 				span.x1 = nextspan.x1;
-				line.erase(line.begin() + pos + 1);
+				memmove(&line[pos + 1], &line[pos + 2], (count - pos - 2) * sizeof(ClipSpan));
+				count--;
 			}
 			else if (right == nextspan.x0)
 			{
@@ -248,10 +287,18 @@ bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 			}
 			else
 			{
-				ClipSpan span;
-				span.x0 = left;
-				span.x1 = right;
-				line.insert(line.begin() + pos + 1, span);
+				// A full row list only costs occlusion precision: the span then just isn't marked as covered
+				if (count < MaxRowSpans)
+				{
+					memmove(&line[pos + 2], &line[pos + 1], (count - pos - 1) * sizeof(ClipSpan));
+					line[pos + 1].x0 = left;
+					line[pos + 1].x1 = right;
+					count++;
+				}
+				else
+				{
+					numRowOverflows++;
+				}
 				break;
 			}
 		}
@@ -260,6 +307,9 @@ bool BspClipper::DrawSpan(int16_t y, int16_t x0, int16_t x1, bool solid)
 			pos++;
 		}
 	}
+	RowCount[y] = (uint16_t)count;
+	if (visible && count == 1)
+		RowFull[y] = 1;
 	return visible;
 }
 
@@ -431,7 +481,7 @@ int BspClipper::ClipEdge(const ShadedVertex* const* verts)
 		//clipd[7] = v.gl_ClipDistance[1];
 		//clipd[8] = v.gl_ClipDistance[2];
 		for (int j = 0; j < numclipdistances; j++)
-			needsclipping = needsclipping || clipd[i];
+			needsclipping = needsclipping || clipd[j] < 0.0f;
 		clipd += numclipdistances;
 	}
 
@@ -664,4 +714,216 @@ bool BspClipper::IsFrontfacing(const vec4* const* vert)
 		vert[1]->x * vert[2]->y - vert[2]->x * vert[1]->y +
 		vert[2]->x * vert[0]->y - vert[0]->x * vert[2]->y;
 	return a <= 0.0f;
+}
+
+// floor/ceil to int. std::floor is a libc call on RISC-V (no Zfa).
+static inline int FastFloor(float x)
+{
+	x = std::min(std::max(x, -1.0e6f), 1.0e6f); // vertices close to the near plane can project very far away
+	int i = (int)x;
+	return i - (x < (float)i ? 1 : 0);
+}
+
+static inline int FastCeil(float x)
+{
+	x = std::min(std::max(x, -1.0e6f), 1.0e6f);
+	int i = (int)x;
+	return i + (x > (float)i ? 1 : 0);
+}
+
+// BSP surfaces (and mover polygons) are convex. Clipping the whole polygon and drawing one span per row
+// is much cheaper than splitting it into a triangle fan: every triangle was clipped on its own, and
+// each row of the polygon got a DrawSpan call per triangle crossing it.
+bool BspClipper::DrawPolygon(const vec3* vertices, uint32_t count, bool solid)
+{
+	enum { MaxVerts = 64 };
+	if (count > MaxVerts / 2)
+		return true; // can't happen for UE1 surfaces; be conservative
+
+	struct ClipVert
+	{
+		vec4 pos;
+		float portal;
+	};
+
+	ClipVert bufferA[MaxVerts], bufferB[MaxVerts];
+	ClipVert* input = bufferA;
+	ClipVert* output = bufferB;
+	int numverts = (int)count;
+	for (int i = 0; i < numverts; i++)
+	{
+		input[i].pos = VertexToProjection * vec4(vertices[i], 1.0f);
+		input[i].portal = dot(PortalPlane, VertexToPortalPlane * vec4(vertices[i], 1.0f));
+	}
+
+	// Clip against -w <= x <= w, -w <= y <= w, 0 <= z (near plane) and the portal plane
+	for (int plane = 0; plane < 6; plane++)
+	{
+		auto distance = [plane](const ClipVert& v) -> float
+		{
+			switch (plane)
+			{
+			default:
+			case 0: return v.pos.x + v.pos.w;
+			case 1: return v.pos.w - v.pos.x;
+			case 2: return v.pos.y + v.pos.w;
+			case 3: return v.pos.w - v.pos.y;
+			case 4: return v.pos.z + v.pos.w;
+			case 5: return v.portal;
+			}
+		};
+
+		bool allInside = true;
+		for (int i = 0; i < numverts; i++)
+		{
+			if (distance(input[i]) < 0.0f)
+			{
+				allInside = false;
+				break;
+			}
+		}
+		if (allInside)
+			continue;
+
+		int outcount = 0;
+		for (int i = 0; i < numverts; i++)
+		{
+			const ClipVert& a = input[i];
+			const ClipVert& b = input[(i + 1) % numverts];
+			float da = distance(a);
+			float db = distance(b);
+			if (da >= 0.0f)
+				output[outcount++] = a;
+			if ((da >= 0.0f) != (db >= 0.0f) && outcount < MaxVerts)
+			{
+				float t = da / (da - db);
+				ClipVert v;
+				v.pos = a.pos + (b.pos - a.pos) * t;
+				v.portal = a.portal + (b.portal - a.portal) * t;
+				output[outcount++] = v;
+			}
+			if (outcount >= MaxVerts - 1)
+				break;
+		}
+		std::swap(input, output);
+		numverts = outcount;
+		if (numverts < 3)
+			return false;
+	}
+
+	// Map to the viewport
+	const float halfwidth = ViewportWidth * 0.5f;
+	const float halfheight = ViewportHeight * 0.5f;
+	float miny = 1e30f, maxy = -1e30f;
+	vec2 screen[MaxVerts];
+	for (int i = 0; i < numverts; i++)
+	{
+		float rcpw = 1.0f / input[i].pos.w;
+		screen[i].x = halfwidth * (1.0f + input[i].pos.x * rcpw);
+		screen[i].y = halfheight * (1.0f - input[i].pos.y * rcpw);
+		miny = std::min(miny, screen[i].y);
+		maxy = std::max(maxy, screen[i].y);
+	}
+
+	// Rows whose centers (y + 0.5) are inside [miny, maxy)
+	int topY = std::max(FastCeil(miny - 0.5f), 0);
+	int bottomY = std::min(FastCeil(maxy - 0.5f), (int)ViewportHeight);
+	if (topY >= bottomY)
+		return false;
+
+	// Nothing to see or occlude if every row it touches is already covered
+	{
+		int y = topY;
+		while (y < bottomY && RowFull[y])
+			y++;
+		if (y == bottomY)
+			return false;
+	}
+
+	numPolygonRows += bottomY - topY;
+
+	// A convex polygon: walk the two edge chains down from the top vertex, one span per row
+	int top = 0;
+	for (int i = 1; i < numverts; i++)
+	{
+		if (screen[i].y < screen[top].y)
+			top = i;
+	}
+
+	// The row loop runs on integers only (32.32 fixed point x, precomputed last row per edge): float
+	// compares and conversions are slow on in-order cores such as the JH7110's U74.
+	struct EdgeWalker
+	{
+		int v0, v1, dir;
+		int endY; // first row whose center is at or below v1
+		int64_t x, step;
+	};
+
+	auto setupEdge = [&](EdgeWalker& e, int y) -> bool
+	{
+		float yc = y + 0.5f;
+		// Move along the chain until the edge v0 -> v1 crosses the row center
+		for (int guard = 0; screen[e.v1].y <= yc; guard++)
+		{
+			if (guard >= numverts)
+				return false;
+			e.v0 = e.v1;
+			e.v1 = (e.v1 + e.dir + numverts) % numverts;
+		}
+		float dy = screen[e.v1].y - screen[e.v0].y;
+		float step = dy > 0.0f ? (screen[e.v1].x - screen[e.v0].x) / dy : 0.0f;
+		float x = screen[e.v0].x + step * (yc - screen[e.v0].y);
+		const float scale = 4294967296.0f;
+		step = clamp(step, -65536.0f, 65536.0f);
+		x = clamp(x, -65536.0f, 65536.0f);
+		e.x = (int64_t)(x * scale);
+		e.step = (int64_t)(step * scale);
+		e.endY = FastCeil(screen[e.v1].y - 0.5f);
+		return true;
+	};
+
+	EdgeWalker a = { top, (top + 1) % numverts, 1, 0, 0, 0 };
+	EdgeWalker b = { top, (top + numverts - 1) % numverts, -1, 0, 0, 0 };
+	if (!setupEdge(a, topY) || !setupEdge(b, topY))
+		return false;
+
+	const int64_t half = (int64_t)1 << 31;
+	const int64_t maxX = (int64_t)ViewportWidth;
+	bool result = false;
+	for (int y = topY; y < bottomY; y++)
+	{
+		if (y >= a.endY && !setupEdge(a, y))
+			break;
+		if (y >= b.endY && !setupEdge(b, y))
+			break;
+
+		if (!RowFull[y])
+		{
+			int64_t left = std::min(a.x, b.x);
+			int64_t right = std::max(a.x, b.x);
+			int64_t x0 = std::clamp((left + half) >> 32, (int64_t)0, maxX);
+			int64_t x1 = std::clamp((right + half) >> 32, (int64_t)0, maxX);
+			result |= DrawSpan((int16_t)y, (int16_t)x0, (int16_t)x1, solid);
+			if (result && !solid && !CollectSpans)
+				return true; // a visibility test only needs one visible span
+		}
+
+		a.x += a.step;
+		b.x += b.step;
+	}
+	return result;
+}
+
+void BspClipper::PrintStats()
+{
+	int full = 0;
+	size_t spans = 0, maxspans = 0;
+	for (int y = 0; y < ViewportHeight; y++)
+	{
+		full += RowFull[y];
+		spans += RowCount[y];
+		maxspans = std::max(maxspans, (size_t)RowCount[y]);
+	}
+	fprintf(stderr, "[Clipper] surfs %d, polygon rows %d, drawspans %d, full rows %d/%d, spans per row avg %.1f max %d, row overflows %d\n",
+		numSurfs, numPolygonRows, numDrawSpans, full, (int)ViewportHeight, spans / (double)ViewportHeight, (int)maxspans, numRowOverflows);
 }

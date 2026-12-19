@@ -1,5 +1,8 @@
 #pragma once
 
+enum { RenderPhaseProcess, RenderPhasePortals, RenderPhaseNodes, RenderPhaseActors, RenderPhaseTranslucent, RenderPhaseCount };
+extern double RenderPhaseMs[RenderPhaseCount];
+
 #include "Engine.h"
 #include "VisibleNode.h"
 #include "VisibleTranslucent.h"

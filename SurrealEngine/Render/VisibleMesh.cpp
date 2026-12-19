@@ -396,6 +396,25 @@ bool VisibleMesh::DrawMeshFaces(VisibleFrame* frame, UActor* actor, UActor* ligh
 	mat3 rotmat = mat3(frame->Frame.WorldToView * frame->Frame.ObjectToWorld);
 
 	GouraudVertex* points = engine->render->GetTempGouraudVertexBuffer(mesh->Buffers.FrameSize);
+
+	// Per mesh vertex (not per triangle corner): animated position, normal, light and fog
+	struct MeshVertexCache
+	{
+		vec3 WorldPoint, WorldNormal, Light;
+		vec4 Fog;
+		uint32_t Stamp;
+		int LightKey;
+	};
+	static std::vector<MeshVertexCache> vertexCache;
+	static uint32_t vertexStamp = 0;
+	if (++vertexStamp == 0)
+	{
+		for (MeshVertexCache& c : vertexCache)
+			c.Stamp = 0;
+		vertexStamp = 1;
+	}
+	if (vertexCache.size() < (size_t)mesh->Buffers.NumVertices)
+		vertexCache.resize(mesh->Buffers.NumVertices, MeshVertexCache{ vec3(0.0f), vec3(0.0f), vec3(0.0f), vec4(0.0f), 0, -1 });
 	
 	bool needTranslucentPass = false;
 	for (const MeshDrawRange& range : mesh->Buffers.DrawRanges)
@@ -428,45 +447,58 @@ bool VisibleMesh::DrawMeshFaces(VisibleFrame* frame, UActor* actor, UActor* ligh
 		float uscale = (float)(texinfo.Texture ? texinfo.Texture->UsedMipmaps.front().Width : 256);
 		float vscale = (float)(texinfo.Texture ? texinfo.Texture->UsedMipmaps.front().Height : 256);
 
+		int lightKey = (unlit ? 1 : 0) | (twosided ? 2 : 0);
 		for (int i = range.Start, end = range.Start + range.Count; i < end; i++)
 		{
-			vec3 meshPoint, meshNormal;
-			for (int layer = 0; layer < numLayers; layer++)
+			MeshVertexCache& cached = vertexCache[mesh->Buffers.CornerVertex[i]];
+			if (cached.Stamp != vertexStamp)
 			{
-				const MeshVertex& src0 = layers[layer].frames[0][i];
-				const MeshVertex& src1 = layers[layer].frames[1][i];
-				float t0 = layers[layer].t0;
-				float t1 = layers[layer].t1;
-				float weight = layers[layer].weight;
+				vec3 meshPoint, meshNormal;
+				for (int layer = 0; layer < numLayers; layer++)
+				{
+					const MeshVertex& src0 = layers[layer].frames[0][i];
+					const MeshVertex& src1 = layers[layer].frames[1][i];
+					float t0 = layers[layer].t0;
+					float t1 = layers[layer].t1;
+					float weight = layers[layer].weight;
 
-				vec3 layerPoint = mix(src0.Point + src0.Normal * fatness, src1.Point + src1.Normal * fatness, t0);
-				vec3 layerNormal = mix(src0.Normal, src1.Normal, t0);
-				if (t1 != 0.0f)
-				{
-					const MeshVertex& src2 = layers[layer].frames[2][i];
-					layerPoint = mix(layerPoint, src2.Point + src2.Normal * fatness, t1);
-					layerNormal = mix(layerNormal, src2.Normal, t1);
+					vec3 layerPoint = mix(src0.Point + src0.Normal * fatness, src1.Point + src1.Normal * fatness, t0);
+					vec3 layerNormal = mix(src0.Normal, src1.Normal, t0);
+					if (t1 != 0.0f)
+					{
+						const MeshVertex& src2 = layers[layer].frames[2][i];
+						layerPoint = mix(layerPoint, src2.Point + src2.Normal * fatness, t1);
+						layerNormal = mix(layerNormal, src2.Normal, t1);
+					}
+
+					if (layer == 0)
+					{
+						meshPoint = layerPoint;
+						meshNormal = layerNormal;
+					}
+					else
+					{
+						meshPoint += layerPoint * weight;
+						meshNormal += layerNormal * weight;
+					}
 				}
 
-				if (layer == 0)
-				{
-					meshPoint = layerPoint;
-					meshNormal = layerNormal;
-				}
-				else
-				{
-					meshPoint += layerPoint * weight;
-					meshNormal += layerNormal * weight;
-				}
+				meshNormal = normalize(meshNormal);
+
+				cached.WorldPoint = (ObjectToWorld * vec4(meshPoint, 1.0f)).xyz();
+				cached.WorldNormal = ObjectNormalToWorld * meshNormal;
+				cached.Stamp = vertexStamp;
+				cached.LightKey = -1;
+			}
+			if (cached.LightKey != lightKey)
+			{
+				cached.Light = vertexLight.GetVertexLight(cached.WorldPoint, cached.WorldNormal, unlit, twosided);
+				cached.Fog = vertexLight.GetVertexFog(cached.WorldPoint);
+				cached.LightKey = lightKey;
 			}
 
-			meshNormal = normalize(meshNormal);
-
-			vec3 worldPoint = (ObjectToWorld * vec4(meshPoint, 1.0f)).xyz();
-			vec3 worldNormal = ObjectNormalToWorld * meshNormal;
-
 			GouraudVertex& dest = points[i];
-			dest.Point = worldPoint;
+			dest.Point = cached.WorldPoint;
 
 			if (!(renderflags & PF_Environment))
 			{
@@ -475,14 +507,14 @@ bool VisibleMesh::DrawMeshFaces(VisibleFrame* frame, UActor* actor, UActor* ligh
 			}
 			else
 			{
-				vec3 v = normalize(worldPoint);
-				vec3 p = rotmat * reflect(v, worldNormal);
+				vec3 v = normalize(cached.WorldPoint);
+				vec3 p = rotmat * reflect(v, cached.WorldNormal);
 				dest.UV.x = (p.x + 1.0f) * 0.5f * uscale;
 				dest.UV.y = (p.y + 1.0f) * 0.5f * vscale;
 			}
 
-			dest.Light = vertexLight.GetVertexLight(worldPoint, worldNormal, unlit, twosided);
-			dest.Fog = vertexLight.GetVertexFog(worldPoint);
+			dest.Light = cached.Light;
+			dest.Fog = cached.Fog;
 		}
 
 		for (int i = range.Start, end = range.Start + range.Count; i + 2 < end; i += 3)

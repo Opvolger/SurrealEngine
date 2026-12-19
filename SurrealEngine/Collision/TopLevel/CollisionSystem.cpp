@@ -116,6 +116,7 @@ void CollisionSystem::AddToCollision(UActor* actor)
 
 		if (UMover* mover = UObject::TryCast<UMover>(actor))
 		{
+			CollisionMovers.push_back(actor);
 			UModel* brush = mover->Brush();
 			if (brush)
 			{
@@ -172,5 +173,12 @@ void CollisionSystem::RemoveFromCollision(UActor* actor)
 		}
 
 		actor->Collision.Inserted = false;
+
+		if (UObject::TryCast<UMover>(actor))
+		{
+			auto it = std::find(CollisionMovers.begin(), CollisionMovers.end(), actor);
+			if (it != CollisionMovers.end())
+				CollisionMovers.erase(it);
+		}
 	}
 }

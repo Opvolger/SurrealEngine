@@ -32,6 +32,9 @@ struct LightmapTexture
 
 	// A checksum of the baked lights that are not animated. StaticLightColors has the light of these lights.
 	uint64_t SteadyLightSet = 0;
+
+	// Fogmaps only: no fog light touched this surface in the current frame
+	bool FogEmpty = false;
 };
 
 class VertexLight
@@ -218,7 +221,7 @@ private:
 	TextureInfo GetLightmap(UModel* model, int lightmapIndex, const Coords& coords, UZoneInfo* zoneActor, const vec3& worldLocation, float radius, UMover* mover, bool specialLit);
 	TextureInfo GetFogmap(UModel* model, int lightmapIndex, const Coords& coords, UZoneInfo* zoneActor);
 	void CheckLight(UActor* light);
-	void UpdateFogmapTexture(uint32_t* texels, UModel* model, const Coords& mapCoords, int lightMap, UZoneInfo* zoneActor);
+	bool UpdateFogmapTexture(uint32_t* texels, UModel* model, const Coords& mapCoords, int lightMap, UZoneInfo* zoneActor);
 
 	ULevel* Level = nullptr;
 
@@ -238,4 +241,7 @@ private:
 
 	Array<UActor*> TempDynLightList;
 	LightActorTree LightTree;
+	// Only the lights that can change a lightmap at runtime (not bStatic, not bNoDelete): GetLightmap asks it
+	// for every visible surface, and most of a level's lights are static
+	LightActorTree DynamicLightTree;
 };

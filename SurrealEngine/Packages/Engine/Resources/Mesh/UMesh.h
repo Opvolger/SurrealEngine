@@ -1,5 +1,7 @@
 #pragma once
 
+#include <unordered_map>
+
 #include "Packages/Engine/Resources/UPrimitive.h"
 
 class UTexture;
@@ -118,5 +120,23 @@ public:
 		Array<MeshVertex> FrameVertices; // [AnimFrames * FrameSize]
 		Array<MeshVertex> BlendVertices; // [AnimFrames * FrameSize]
 		int FrameSize = 0;
+		// The vertex buffers have one entry per triangle corner. Corners of the same mesh vertex share the
+		// position and normal (only the UV differs), so the animation and lighting is done once per vertex.
+		Array<int> CornerVertex; // [FrameSize] -> 0 .. NumVertices-1
+		int NumVertices = 0;
 	} Buffers;
+
+	void BuildCornerVertices(const Array<int>& indexes)
+	{
+		Buffers.CornerVertex.resize(indexes.size());
+		std::unordered_map<int, int> ids;
+		for (size_t c = 0; c < indexes.size(); c++)
+		{
+			auto it = ids.find(indexes[c]);
+			if (it == ids.end())
+				it = ids.emplace(indexes[c], (int)ids.size()).first;
+			Buffers.CornerVertex[c] = it->second;
+		}
+		Buffers.NumVertices = (int)ids.size();
+	}
 };

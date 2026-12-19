@@ -381,9 +381,25 @@ public:
 	template<typename T>
 	static T* TryCast(UObject* obj)
 	{
+		if (!obj)
+			return nullptr;
+
+		// dynamic_cast walks the class hierarchy and compares type names (strcmp) at every level, which is
+		// a large part of the frame time on slow CPUs. Its result only depends on the object's dynamic type,
+		// so cache it per vtable pointer in a small direct-mapped cache per target type.
+		struct CastCacheEntry { const void* vptr = nullptr; ptrdiff_t offset = 0; };
+		static thread_local CastCacheEntry cache[64];
+		const void* vptr = *reinterpret_cast<const void* const*>(obj);
+		CastCacheEntry& entry = cache[(reinterpret_cast<uintptr_t>(vptr) >> 4) & 63];
+		if (entry.vptr == vptr)
+			return entry.offset == PTRDIFF_MIN ? nullptr : reinterpret_cast<T*>(reinterpret_cast<char*>(obj) + entry.offset);
+
 		try
 		{
-			return dynamic_cast<T*>(obj);
+			T* result = dynamic_cast<T*>(obj);
+			entry.vptr = vptr;
+			entry.offset = result ? reinterpret_cast<char*>(result) - reinterpret_cast<char*>(obj) : PTRDIFF_MIN;
+			return result;
 		}
 		catch (const std::exception& e)
 		{

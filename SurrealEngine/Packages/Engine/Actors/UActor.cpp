@@ -259,10 +259,14 @@ void UActor::Tick(float elapsed)
 
 	if (TimerRate() > 0.0f) // Role() == ROLE_Authority && RemoteRole() == ROLE_AutonomousProxy
 	{
+		// Like UE1: Timer is called at most once per tick; intervals that passed in a long frame are dropped.
+		// Calling it once per missed interval makes a slow frame slower still (e.g. a SmokeGenerator then
+		// spawns a puff for every interval, thousands of puffs at a low frame rate).
 		TimerCounter() += elapsed;
-		while (TimerRate() > 0.0f && TimerCounter() > TimerRate())
+		if (TimerCounter() >= TimerRate())
 		{
-			TimerCounter() -= TimerRate();
+			float ticksPassed = std::floor(TimerCounter() / TimerRate());
+			TimerCounter() -= TimerRate() * ticksPassed;
 			if (!bTimerLoop())
 				TimerRate() = 0.0f;
 			CallEvent(this, EventName::Timer);
