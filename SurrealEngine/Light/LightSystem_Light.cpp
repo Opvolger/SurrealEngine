@@ -333,6 +333,8 @@ void LightSystem::InitVertexLight(VertexLight& out, UActor* actor, UZoneInfo* zo
 	float ambientGlow = actor->AmbientGlow() == 255 ? AmbientGlowAmount : actor->AmbientGlow() * (1.0f / 255.0f);
 	out.AmbientColor = ambientGlow + hsbtorgb(zoneActor->AmbientHue(), zoneActor->AmbientSaturation(), zoneActor->AmbientBrightness());
 	out.ScaleGlow = actor->ScaleGlow() * 1.5f;
+	// Unlit polygons don't pulse in UE1, so AmbientGlow 255 counts at full strength here
+	out.UnlitLight = clamp(actor->ScaleGlow() * 0.5f + actor->AmbientGlow() * (1.0f / 256.0f), 0.0f, 1.0f);
 
 	int lightIndex = 0;
 	for (UActor* light : actor->TouchingLights.List)

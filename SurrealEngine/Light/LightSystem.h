@@ -69,7 +69,7 @@ public:
 		}
 		else
 		{
-			return vec3(0.5f);
+			return vec3(UnlitLight);
 		}
 
 		// Clamp final result and make it all brighter to match lightmaps
@@ -165,6 +165,7 @@ public:
 
 	vec3 AmbientColor;
 	float ScaleGlow;
+	float UnlitLight = 0.5f; // UE1: clamp(ScaleGlow * 0.5 + AmbientGlow / 256)
 	enum { MaxLights = 8, MaxFogBalls = 4 };
 	struct Light
 	{
