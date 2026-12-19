@@ -9,6 +9,8 @@
 #include "Packages/Engine/Resources/Level/ULevel.h"
 #include "Packages/Engine/Resources/Level/UModel.h"
 #include "Utils/Logger.h"
+#include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+#include "Engine.h"
 #include "Engine.h"
 
 // Whether this is a team game. GameInfo only exists where the game runs (standalone/server); a network client
@@ -116,9 +118,21 @@ bool UPawn::CanHearNoise(UActor* source, float loudness)
 	return !XLevel()->Collision.TraceAnyHit(source->Location(), Location(), source, false, true, false);
 }
 
+// A sound the server played (PlaySound in a function that isn't simulated): it calls this on every player that can
+// hear it. That is how a network client hears picking up an item, switching weapons, other players' shots, ...
+// Parameters is (100 * volume, radius, 100 * pitch); the id is the server's (actor index * 16 + slot * 2 + no override).
 void UPawn::ClientHearSound(UActor* actor, int id, USound* sound, const vec3& soundLocation, const vec3& parameters)
 {
-	LogUnimplemented("UPawn.ClientHearSound()");
+	if (!sound || !engine->audiodev || !UObject::TryCast<UPlayerPawn>(this))
+		return;
+
+	if (actor && actor->bDeleteMe())
+		actor = nullptr;
+
+	ESoundSlot slot = actor ? (ESoundSlot)((id >> 1) & 7) : SLOT_None;
+	int soundId = engine->audiodev->CreateSoundId(actor, slot, (id & 1) != 0);
+	float radius = parameters.y > 0.0f ? parameters.y : 1600.0f;
+	engine->audiodev->PlaySound(actor, soundId, sound, soundLocation, parameters.x * 0.01f, radius, parameters.z * 0.01f);
 }
 
 UActor* UPawn::PickAnyTarget(float& bestAim, float& bestDist, const vec3& FireDir, const vec3& projStart)
