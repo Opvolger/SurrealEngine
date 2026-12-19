@@ -1218,22 +1218,36 @@ function( create_zip_source_groups FOLDER_NAME ZIP_DIR )
 	endforeach()
 endfunction()
 
-function( add_zip ZIP_NAME ZIP_DIR )
+# When cross-compiling, the zipdir built here cannot run on the build machine:
+# point ZIPDIR_EXECUTABLE at a zipdir built for the build machine instead.
+set(ZIPDIR_EXECUTABLE "" CACHE FILEPATH "zipdir that runs on the build machine (needed when cross-compiling)")
 
-	# Add command for building the zip file
-	add_custom_command( OUTPUT ${CMAKE_BINARY_DIR}/${ZIP_NAME}
-		COMMAND zipdir ${CMAKE_BINARY_DIR}/${ZIP_NAME} ${ZIP_DIR}
-		DEPENDS zipdir )
+function( add_zip ZIP_NAME ZIP_DIR )
 
 	# Find the files in the directory
 	file(GLOB_RECURSE ZIP_SRCS ${ZIP_DIR}/*)
 
-	# Create target project for the zip file
-	# Touch zipdir executable to force rebuild of the zip file if any of the resource files change
-	add_custom_target( Resources ALL
-		COMMAND ${CMAKE_COMMAND} -E touch $<TARGET_FILE:zipdir>
-		DEPENDS ${CMAKE_BINARY_DIR}/${ZIP_NAME}
-		SOURCES ${ZIP_SRCS})
+	if(ZIPDIR_EXECUTABLE)
+		add_custom_command( OUTPUT ${CMAKE_BINARY_DIR}/${ZIP_NAME}
+			COMMAND ${ZIPDIR_EXECUTABLE} ${CMAKE_BINARY_DIR}/${ZIP_NAME} ${ZIP_DIR}
+			DEPENDS ${ZIP_SRCS} )
+
+		add_custom_target( Resources ALL
+			DEPENDS ${CMAKE_BINARY_DIR}/${ZIP_NAME}
+			SOURCES ${ZIP_SRCS})
+	else()
+		# Add command for building the zip file
+		add_custom_command( OUTPUT ${CMAKE_BINARY_DIR}/${ZIP_NAME}
+			COMMAND zipdir ${CMAKE_BINARY_DIR}/${ZIP_NAME} ${ZIP_DIR}
+			DEPENDS zipdir )
+
+		# Create target project for the zip file
+		# Touch zipdir executable to force rebuild of the zip file if any of the resource files change
+		add_custom_target( Resources ALL
+			COMMAND ${CMAKE_COMMAND} -E touch $<TARGET_FILE:zipdir>
+			DEPENDS ${CMAKE_BINARY_DIR}/${ZIP_NAME}
+			SOURCES ${ZIP_SRCS})
+	endif()
 
 	# Create IDE source gorups
 	create_zip_source_groups("Source Files" ${ZIP_DIR})

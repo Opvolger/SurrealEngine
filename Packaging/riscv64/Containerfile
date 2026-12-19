@@ -1,0 +1,34 @@
+# Cross-compile environment for riscv64 (StarFive VisionFive 2 / JH7110 running Debian 13 "trixie").
+# Same Debian release as the board, so the binary links against the library sonames installed there.
+#
+#   podman build -t surrealengine-riscv64 -f Packaging/riscv64/Containerfile Packaging/riscv64
+#   Packaging/riscv64/build.sh
+FROM docker.io/library/debian:trixie
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN dpkg --add-architecture riscv64 \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+    crossbuild-essential-riscv64 g++ cmake ninja-build pkg-config git ca-certificates \
+    libsdl3-dev:riscv64 \
+    waylandpp-dev:riscv64 \
+    libwayland-dev:riscv64 \
+    libxkbcommon-dev:riscv64 \
+    libdbus-1-dev:riscv64 \
+    libglib2.0-dev:riscv64 \
+    libfontconfig-dev:riscv64 \
+    libopenal-dev:riscv64 \
+    libx11-dev:riscv64 \
+    libxi-dev:riscv64 \
+    libgl-dev:riscv64 \
+    libegl-dev:riscv64 \
+    libopengl-dev:riscv64 \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV CC=riscv64-linux-gnu-gcc \
+    CXX=riscv64-linux-gnu-g++ \
+    PKG_CONFIG_LIBDIR=/usr/lib/riscv64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+    PKG_CONFIG_PATH=
+
+WORKDIR /src

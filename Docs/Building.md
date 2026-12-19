@@ -62,6 +62,26 @@ shared libraries that the build uses. It installs `SurrealEngine`, `SurrealEdito
 the resources in `/usr/share/surrealengine` and a menu entry. Install it with `sudo apt install ./surrealengine_*.deb`
 or `sudo dnf install ./surrealengine-*.rpm`.
 
+### Cross-compiling for riscv64
+
+A riscv64 board is often much slower at compiling than a desktop PC. `Packaging/riscv64` holds a
+container image (Debian with the riscv64 cross compiler and the riscv64 development packages) and a
+script that builds in it with podman:
+
+    podman build -t surrealengine-riscv64 -f Packaging/riscv64/Containerfile Packaging/riscv64
+    Packaging/riscv64/build.sh
+
+The result is in `build-riscv64/` (`SurrealEngine`, `SurrealEditor`, `SurrealDebugger`, and
+`SurrealEngine.stripped`). Extra arguments go to cmake. The environment variables `BUILD` (build folder),
+`BUILD_TYPE` (default `Release`), `CFLAGS` and `CXXFLAGS` are passed on, for example a profiling build with
+frame pointers:
+
+    BUILD=build-riscv64-fp CXXFLAGS="-fno-omit-frame-pointer" CFLAGS="-fno-omit-frame-pointer" Packaging/riscv64/build.sh
+
+`zipdir`, which packs the resources into `SurrealEngine.pk3` during the build, has to run on the build
+machine, so the script builds it for the build machine first and passes it with `-DZIPDIR_EXECUTABLE`.
+Copy the binary and `SurrealEngine.pk3` to the board.
+
 ## Haiku
 
 Use CMake to build the project. Haiku has no ALSA/OSS/D-Bus and no Vulkan driver, so
